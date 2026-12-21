@@ -1,10 +1,12 @@
 # Validation plan: the rootless Docker job fix
 
-**Subject:** [500B/testcontainers-go#1](https://github.com/500B/testcontainers-go/pull/1), "fix(ci): run the rootless Docker job against rootless Docker". Head `34b1325`, base `main` at `7c8ce26`, 2 commits, +38/−6 in 2 files.
+**Subject:** [500B/testcontainers-go#1](https://github.com/500B/testcontainers-go/pull/1), "fix(ci): run the rootless Docker job against rootless Docker". Head `34b1325`, 2 commits, +38/−6 in 2 files. It was opened and tested on `main` at `7c8ce26`. `main` is now at `21ca734`, 98 commits further on.
 
-**Written:** 21 December 2026.
+**Written:** 21 December 2026. Updated the same day, after the fork's `main` was brought level with the upstream project.
 
-**Status:** analysis only. I read the code, the tools the job depends on, and the PR's existing CI logs. No workflow has been run for this plan, and no branch other than the one holding this file has changed.
+**Status:** analysis only so far. I read the code, the tools the job depends on, and the PR's existing CI logs. The temporary workflow for Step 2 was pushed on 21 December, but GitHub has not started it: no workflow has started in the fork since 22 October, so Actions appears to be switched off there. The PR's own branch is untouched.
+
+Line numbers refer to `main` at `21ca734`, or to the PR's branch where it says so.
 
 ## Summary
 
@@ -13,21 +15,21 @@
 3. **The PR is close to the best fix, but two of its choices are not settled.**
    - It leaves the rootful daemon running. Testcontainers quietly falls back to that daemon whenever the rootless one doesn't answer, so the job could go back to testing the wrong daemon and still pass. Stopping the rootful daemon (two lines) would rule that out. Nobody has tried it.
    - It makes the rootless daemon run containers without cgroups. That costs one test and needs a change to test code. Giving the daemon access to the runner user's systemd session might avoid both. Nobody has tried that either; the PR lists it as a follow-up.
-4. **The evidence is two months old.** The job installs whichever Docker is newest on the day (29.9.2 then, at least 29.9.3 now), and the upstream project is 98 commits ahead of this fork.
-5. **What settles it:** one run of a temporary workflow on GitHub's runners, about 20 minutes. It is in the appendix, linted but never run. It needs your go-ahead, because it pushes a workflow file to the fork and uses the fork's Actions runners.
+4. **The evidence is two months old.** The job installs whichever Docker is newest on the day (29.9.2 then, at least 29.9.3 now). `main` has since moved 98 commits ahead of the PR, with about 3,100 changed lines in the core tests that have never run on a rootless daemon.
+5. **What settles it:** one run of a temporary workflow on GitHub's runners, about 20 minutes. It is in the appendix, linted but never run. It is pushed and waiting: it cannot start until Actions runs in the fork.
 
 ## Terms
 
 - **Rootful daemon:** the Docker daemon that GitHub's runners come with. It runs as root and listens on `/var/run/docker.sock`.
 - **Rootless daemon:** a second Docker daemon that runs as the unprivileged `runner` user. The job starts it with `docker/setup-docker-action`, and it listens on `~/setup-docker-action/run-<id>/docker.sock`.
-- **Core suite:** `make test-unit` in the repository root, 811 tests.
+- **Core suite:** `make test-unit` in the repository root. It had 811 tests when the PR was tested; `main` has more now.
 - **Docker CLI context:** a setting in `~/.docker/config.json` that tells the `docker` command which daemon to talk to. Only the `docker` command reads it.
 
 ## State before the PR
 
 This is what `main` does today.
 
-1. The job's only rootless-specific step is `docker/setup-docker-action` with `rootless: true` (`.github/workflows/ci-test-go.yml:59-63`).
+1. The job's only rootless-specific step is `docker/setup-docker-action` with `rootless: true` (`.github/workflows/ci-test-go.yml:107-111`).
 2. The action starts a rootless daemon and switches the Docker CLI context to it. It exports `DOCKER_HOST` only with `set-host: true`, and the default is `false`.
 3. Testcontainers for Go does not read CLI contexts. It tries these in order (`internal/core/docker_host.go:142-175`):
    1. `tc.host` in `~/.testcontainers.properties`
@@ -45,7 +47,7 @@ What follows from that:
 - The job repeats the ordinary core job. It tests nothing about rootless Docker.
 - `TestContainerCapAdd` and `TestDockerContainerResources`, which skip themselves on a rootless daemon, run.
 - The last step, `scripts/check_environment.sh`, uses the `docker` command. It inspects the rootless daemon, which did nothing, so it always passes.
-- The job is green, and the pipeline's final `end` job counts it as a pass (`.github/workflows/ci.yml:182`).
+- The job is green, and the pipeline's final `end` job counts it as a pass (`.github/workflows/ci.yml:253`).
 
 **How it got this way.** Commit [`06249a83`](https://github.com/testcontainers/testcontainers-go/commit/06249a8362c92dfbca392498d53938ea4629eebd) (10 December 2024) replaced `ScribeMD/rootless-docker` with the official action. The old action stopped the rootful daemon, and the workflow then deleted `/var/run/docker.sock`, so the rootless daemon was the only one Testcontainers could find. The new action leaves the rootful daemon running, and the commit dropped the deletion step.
 
@@ -53,7 +55,7 @@ What follows from that:
 
 ## State after the PR
 
-| Change | Where | Effect |
+| Change | Where, in the PR's branch | Effect |
 |---|---|---|
 | `set-host: true` | `ci-test-go.yml:66` | The action exports `DOCKER_HOST` with the rootless socket. Testcontainers and the `docker` command both use the rootless daemon. |
 | `daemon-config` with `native.cgroupdriver=cgroupfs` | `ci-test-go.yml:70` | The rootless daemon runs containers without cgroups. It reports its cgroup driver as `none`. |
@@ -62,7 +64,7 @@ What follows from that:
 
 **Why the second change is there.** With `DOCKER_HOST` alone, no container could start. The daemon picked the systemd cgroup driver. runc could not reach a systemd session belonging to the `runner` user, asked the system-wide systemd instead, and was refused with "Interactive authentication required". That message appears 555 times in the first commit's [job log](https://github.com/500B/testcontainers-go/actions/runs/39825543360/job/119990100276).
 
-**Measured result.** CI run [39835174140](https://github.com/500B/testcontainers-go/actions/runs/39835174140) on the PR head, 22 October 2026, Docker 29.9.2 on the `ubuntu-24.04` runner image:
+**Measured result.** CI run [39835174140](https://github.com/500B/testcontainers-go/actions/runs/39835174140) on the PR head, 22 October 2026, with `main` at `7c8ce26` and Docker 29.9.2 on the `ubuntu-24.04` runner image:
 
 | | Rootless job, Go 1.26 | Rootless job, Go 1.27 | Ordinary core job, Go 1.26 |
 |---|---|---|---|
@@ -100,7 +102,7 @@ Parts 1 and 3 make the job test the right thing today. Part 2 is what stops the 
 
 **Verdict: not quite, as far as can be told without a runner.** Part 1 is as good as it gets. Part 2 has a gap that two more lines would close. Part 3 works, but may not be the best choice; only a run on a GitHub runner can tell.
 
-Merging the PR as it stands would still be a clear improvement on `main`, provided it still passes with today's Docker (Step 2, `pr-head`). The open points decide whether it is the final shape.
+Merging the PR as it stands would still be a clear improvement on `main`, provided it passes on today's `main` with today's Docker (Step 2, `pr-head`). The open points decide whether it is the final shape.
 
 ### Part 1, the route: best available
 
@@ -116,7 +118,7 @@ The PR adds `set-host: true`, one line. The alternatives are all worse:
 
 The PR's verify step is one check at one moment. The library resolves its daemon again in every test program, 13 times in a core run. If the rootless daemon stops answering part-way through, the library moves on to `/var/run/docker.sock` and the job can still pass. That is unlikely on any one run, but it is the same kind of silent failure the PR exists to remove.
 
-There is a second way in. Several tests clear or replace `DOCKER_HOST` (`provider_test.go:132` and `:220`), and the first resolution in a test program is cached for the rest of it. No test resolves the daemon under a changed `DOCKER_HOST` today (13 of 13 resolved the rootless socket), but nothing prevents a future one from doing so.
+There is a second way in. Several tests clear or replace `DOCKER_HOST` (`provider_test.go:133` and `:236`), and the first resolution in a test program is cached for the rest of it. No test resolves the daemon under a changed `DOCKER_HOST` today (13 of 13 resolved the rootless socket), but nothing prevents a future one from doing so.
 
 **Recommended addition:** stop the rootful daemon and delete its socket straight after the setup step. A failed resolution then becomes an error instead of a detour. This is what the job did until December 2024. Keep the verify step as well, for its clear early message.
 
@@ -195,19 +197,19 @@ A sketch, not applied anywhere. It assumes Step 2 confirms that stopping the roo
 
 The results are in "What is checked and what is not" below.
 
-### Step 2: one run of the temporary workflow (needs your go-ahead)
+### Step 2: one run of the temporary workflow (pushed, waiting for Actions)
 
 The workflow in the appendix runs nine jobs in parallel. Seven set the job up in different ways and run the tests; two check that the verify step rejects a wrong daemon.
 
 | Name | Code under test | How the setup differs from the PR | Full suite | Question | Expected |
 |---|---|---|---|---|---|
-| `before-pr` | `main` (`7c8ce26`) | No `set-host`, no `daemon-config` | Yes | Does the unfixed job really test the rootful daemon? | Tests resolve `/var/run/docker.sock`. Every container is created on the rootful daemon. The PR's verify step fails. |
-| `host-only` | PR head | No `daemon-config` | No | Is the cgroup setting still needed with today's Docker and runner image? | Containers fail to start. |
-| `pr-head` | PR head | Nothing | Yes | Does the PR still pass today? | Green. No container on the rootful daemon. Skips are `before-pr`'s plus three. |
-| `no-rootful` | PR head | Rootful daemon stopped, socket deleted | Yes | Does anything need the rootful daemon? | Same as `pr-head`. |
-| `user-session` | PR head | No `daemon-config`; lingering and `DBUS_SESSION_BUS_ADDRESS` instead | Yes, if containers start | Can the rootless daemon keep its cgroups? | Unknown. This is the experiment. |
-| `discovery` | PR head | No `set-host`; rootful daemon stopped; `XDG_RUNTIME_DIR` points at the action's directory | No | Does the library still find a rootless daemon by itself? | Tests resolve the rootless socket and containers start. |
-| `pr-on-upstream` | PR head merged with upstream `main` (`21ca734`) | Nothing | Yes | Does the PR hold against the 98 newer upstream commits? | Green, but unknown for tests added upstream since. |
+| `before-pr` | `main` (`21ca734`) | No `set-host`, no `daemon-config` | Yes | Does the unfixed job really test the rootful daemon? | Tests resolve `/var/run/docker.sock`. Every container is created on the rootful daemon. The PR's verify step fails. |
+| `pr-old-base` | PR head alone, on the base it was tested on in October | Nothing | Yes | Does what passed in October still pass with today's Docker and runner image? | Green, with October's totals: 811 tests, 10 skipped. |
+| `pr-head` | PR head merged with `main`, which is what the PR's own pipeline tests now | Nothing | Yes | Does the PR pass on today's `main`? | Green and no container on the rootful daemon, but unknown for the tests added in the 98 newer commits. |
+| `host-only` | PR head merged with `main` | No `daemon-config` | No | Is the cgroup setting still needed with today's Docker and runner image? | Containers fail to start. |
+| `no-rootful` | PR head merged with `main` | Rootful daemon stopped, socket deleted | Yes | Does anything need the rootful daemon? | Same as `pr-head`. |
+| `user-session` | PR head merged with `main` | No `daemon-config`; lingering and `DBUS_SESSION_BUS_ADDRESS` instead | Yes, if containers start | Can the rootless daemon keep its cgroups? | Unknown. This is the experiment. |
+| `discovery` | PR head merged with `main` | No `set-host`; rootful daemon stopped; `XDG_RUNTIME_DIR` points at the action's directory | No | Does the library still find a rootless daemon by itself? | Tests resolve the rootless socket and containers start. |
 | guard: rootful | none | `DOCKER_HOST` points at `/var/run/docker.sock` | No | Does the verify step reject a rootful daemon? | The step fails. |
 | guard: dead socket | none | `DOCKER_HOST` points at a socket that does not exist | No | Does it reject an unreachable daemon? | The step fails. |
 
@@ -218,7 +220,7 @@ Each of the seven also:
 - runs four telltale tests first and compares the outcome with the "Expected" column, failing the job on a mismatch
 - writes the totals and the list of skipped and failed tests to the job summary
 
-**How to run it.** Add the appendix file to the branch `claude/sharp-gauss-cmza6d` as `.github/workflows/tmp-validate-rootless.yml` and push. It runs only on that branch, and only when that file changes. Every job checks out the commit it tests, so neither `main` nor the PR branch is touched.
+**How to run it.** The appendix file is on the branch `claude/sharp-gauss-cmza6d` as `.github/workflows/tmp-validate-rootless.yml`. It runs only on that branch, and only when a push changes that file, so it needs one more push once Actions runs in the fork. Every job checks out the commit it tests, so neither `main` nor the PR branch is touched.
 
 **Cost.** About 20 minutes, set by the slowest job. The repository is public, so the runner time is free.
 
@@ -229,12 +231,12 @@ Each of the seven also:
 | If | Then |
 |---|---|
 | `before-pr` resolves the rootless socket | Stop. The premise no longer holds on today's runners and has to be re-examined first. |
-| `pr-head` is red | The PR needs a repair before anything else. The failing tests say which. |
+| `pr-old-base` is red | Today's Docker or runner image broke what passed in October. The PR needs a repair before anything else. The failing tests say which. |
+| `pr-old-base` is green and `pr-head` is red | The failures come from the 98 newer commits on `main`, not from the PR. They are tests that have never run on a rootless daemon: fix or skip each one, in this PR or a separate one. |
 | `host-only` starts containers | The cgroup setting and the test skip are no longer needed. Drop both. |
 | `no-rootful` is green | Add the "Stop rootful Docker" step. |
 | `no-rootful` is red | Keep the rootful daemon, list what depends on it, and rely on the verify step. |
 | `user-session` starts containers, passes the pause test and the full suite, and needs no more setup than the step in the appendix | Prefer it: remove `daemon-config` and the `reuse_test.go` change. Otherwise keep the PR's choice. |
-| `pr-on-upstream` fails only in tests that are new upstream | The PR is fine for this fork. Record those tests as work for the next sync with upstream. |
 | `discovery` does not resolve the rootless socket | Record it as a library problem, separate from this PR. The PR does not depend on it. |
 | A guard job is red (the verify step let a wrong daemon through) | Fix the verify step. |
 
@@ -248,8 +250,9 @@ Pass: five of five green, and no test needs a retry in more than one run. The su
 
 The PR branch `claude/sharp-ride-h2ay78` belongs to another session, so I have not touched it.
 
-1. Apply the changes agreed in Step 3, and correct the comment and the description.
-2. The push starts the real pipeline. Check it against the acceptance checklist.
+1. Merge `main` into the PR branch, which is now 98 commits behind it.
+2. Apply the changes agreed in Step 3, and correct the comment and the description.
+3. The push starts the real pipeline. Check it against the acceptance checklist.
 
 ### Step 6: clean up
 
@@ -283,9 +286,10 @@ The PR is validated when all of these hold on its final head:
 | The rootless jobs skip exactly three more tests than the ordinary job | Checked | Same run, compared with [job 120024116599](https://github.com/500B/testcontainers-go/actions/runs/39835174140/job/120024116599) |
 | The other test jobs are unaffected | Checked | Same run: ordinary, reaper-off, Podman and Testcontainers Cloud jobs |
 | The verify step rejects a missing `DOCKER_HOST`, a rootful daemon and an unreachable daemon | Checked locally against a stand-in `docker` command; not on a runner | Step 2, `before-pr` and the two guard jobs |
-| The PR merges cleanly with upstream `main` and with the two sibling branches | Checked | Trial merges, no conflicts |
-| The PR still passes with today's Docker and runner image | Not checked | Step 2, `pr-head` |
-| The PR passes with the 98 newer upstream commits | Not checked | Step 2, `pr-on-upstream` |
+| The PR merges cleanly with today's `main` and with the two sibling branches | Checked | Trial merges, no conflicts |
+| The unfixed job, the resolution order and the tests named here are the same on today's `main` | Checked | `main` at `21ca734` |
+| What passed in October still passes with today's Docker and runner image | Not checked | Step 2, `pr-old-base` |
+| The PR passes on today's `main`, 98 commits newer | Not checked | Step 2, `pr-head` |
 | Stopping the rootful daemon breaks nothing | Not checked | Step 2, `no-rootful` |
 | The rootless daemon can keep cgroups on a runner | Not checked | Step 2, `user-session` |
 | The rootless job is not flaky | Not checked; only two runs exist | Step 4 |
@@ -294,15 +298,15 @@ The CI logs linked above are kept for 90 days by default, so they expire around 
 
 ## Related findings outside this PR
 
-- **Three host-network tests never run in CI.** `TestContainerWithHostNetwork`, `TestContainerWithHostNetworkOptions` (`docker_test.go:53`, `:113`) and `TestContainerWithNetworkModeAndNetworkTogether` (`network/network_test.go:446`) skip whenever `XDG_RUNTIME_DIR` is set. GitHub's runners set it, so the tests are skipped in every job, rootful ones included.
+- **Three host-network tests never run in CI.** `TestContainerWithHostNetworkOptions`, `TestContainerWithHostNetwork` (`docker_test.go:57`, `:120`) and `TestContainerWithNetworkModeAndNetworkTogether` (`network/network_test.go:446`) skip whenever `XDG_RUNTIME_DIR` is set. GitHub's runners set it, so the tests are skipped in every job, rootful ones included.
 - **The nightly "latest Docker" workflow has the same fault.** `.github/workflows/docker-projects-latest.yml:38-40` uses the action without `set-host`. The branch `claude/adoring-bohr-u0c6tp` fixes it and has a stricter verify step than this PR. The two should end up with the same one.
 - **The Testcontainers Cloud job falls back to local Docker.** Its token is not passed to the reusable workflow. The branch `claude/jolly-lovelace-aot08s` fixes it.
-- **The documentation names the wrong path.** `docs/features/configuration.md:89` says `${XDG_RUNTIME_DIR}/.docker/run/docker.sock`. The code checks `${XDG_RUNTIME_DIR}/docker.sock` (`internal/core/docker_rootless.go:103`).
-- **The upstream project still has the unfixed job** at its current `main` (`21ca734`, 16 December 2026). The fix is worth sending there once it is settled here.
+- **The documentation names the wrong path.** `docs/features/configuration.md:90` says `${XDG_RUNTIME_DIR}/.docker/run/docker.sock`. The code checks `${XDG_RUNTIME_DIR}/docker.sock` (`internal/core/docker_rootless.go:103`).
+- **The upstream project has the same unfixed job.** The fork's `main` is now identical to upstream's (`21ca734`, 16 December 2026). The fix is worth sending there once it is settled here.
 
 ## Appendix: the temporary workflow
 
-Linted with actionlint 1.7.12 and shellcheck 0.12.0. The only findings are the SC2337 warning on the two verbatim copies of the PR's verify step. It has never been run.
+Linted with actionlint 1.7.12 and shellcheck 0.12.0. The only findings are the SC2337 warning on the two verbatim copies of the PR's verify step. It has never run.
 
 <details>
 <summary><code>.github/workflows/tmp-validate-rootless.yml</code></summary>
@@ -311,7 +315,8 @@ Linted with actionlint 1.7.12 and shellcheck 0.12.0. The only findings are the S
 # TEMPORARY: validates PR #1 (rootless Docker job) on GitHub runners.
 # Lives only on the scratch branch named below. Never merge it.
 # Every configuration checks out the code it tests by commit, so the branch
-# this file sits on does not matter.
+# this file sits on does not matter. "merge-main" merges that commit of main
+# into the checked-out code first, which is what the PR's own pipeline tests.
 name: TEMP validate rootless job
 
 on:
@@ -333,8 +338,7 @@ jobs:
     name: "config: ${{ matrix.config }}"
     runs-on: ubuntu-latest
     timeout-minutes: 50
-    # Same settings as the real job in ci-test-go.yml. GOWORK is set by the
-    # upstream version of that job; no workspace file exists, so it is a no-op.
+    # Same settings as the real job in ci-test-go.yml on main.
     env:
       TESTCONTAINERS_RYUK_DISABLED: "false"
       RYUK_CONNECTION_TIMEOUT: 60s
@@ -346,8 +350,8 @@ jobs:
         include:
           # The job as it is on main today.
           - config: before-pr
-            ref: 7c8ce2644943f1fc4665c4cedcfb1d1aa7bfeabf # main, the PR's base
-            merge-upstream: ""
+            ref: 21ca7347063e2806501e913950e089d834c857ff # main
+            merge-main: ""
             set-host: false
             daemon-config: ""
             session-bus: false
@@ -359,25 +363,10 @@ jobs:
             expect-pause-test: pass
             expect-start-test: pass
             expect-guard: failure
-          # The PR's first commit: DOCKER_HOST only, default cgroup driver.
-          - config: host-only
+          # The PR's commits alone, on the base they were tested on in October.
+          - config: pr-old-base
             ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-upstream: ""
-            set-host: true
-            daemon-config: ""
-            session-bus: false
-            stop-rootful: false
-            discovery: false
-            full-suite: false
-            expect-daemon: rootless
-            expect-rootful-only-tests: skip
-            expect-pause-test: fail
-            expect-start-test: fail
-            expect-guard: success
-          # The PR as it stands.
-          - config: pr-head
-            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-upstream: ""
+            merge-main: ""
             set-host: true
             daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
             session-bus: false
@@ -389,10 +378,40 @@ jobs:
             expect-pause-test: skip
             expect-start-test: pass
             expect-guard: success
+          # The PR as its own pipeline would test it now: merged with main.
+          - config: pr-head
+            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
+            merge-main: 21ca7347063e2806501e913950e089d834c857ff # main
+            set-host: true
+            daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
+            session-bus: false
+            stop-rootful: false
+            discovery: false
+            full-suite: true
+            expect-daemon: rootless
+            expect-rootful-only-tests: skip
+            expect-pause-test: skip
+            expect-start-test: pass
+            expect-guard: success
+          # The PR's first commit: DOCKER_HOST only, default cgroup driver.
+          - config: host-only
+            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
+            merge-main: 21ca7347063e2806501e913950e089d834c857ff # main
+            set-host: true
+            daemon-config: ""
+            session-bus: false
+            stop-rootful: false
+            discovery: false
+            full-suite: false
+            expect-daemon: rootless
+            expect-rootful-only-tests: skip
+            expect-pause-test: fail
+            expect-start-test: fail
+            expect-guard: success
           # The PR, plus no rootful daemon to fall back to.
           - config: no-rootful
             ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-upstream: ""
+            merge-main: 21ca7347063e2806501e913950e089d834c857ff # main
             set-host: true
             daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
             session-bus: false
@@ -407,7 +426,7 @@ jobs:
           # Keep cgroups: let the daemon reach the runner user's systemd session.
           - config: user-session
             ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-upstream: ""
+            merge-main: 21ca7347063e2806501e913950e089d834c857ff # main
             set-host: true
             daemon-config: ""
             session-bus: true
@@ -422,7 +441,7 @@ jobs:
           # No DOCKER_HOST: the library has to find the rootless socket itself.
           - config: discovery
             ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-upstream: ""
+            merge-main: 21ca7347063e2806501e913950e089d834c857ff # main
             set-host: false
             daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
             session-bus: false
@@ -434,21 +453,6 @@ jobs:
             expect-pause-test: skip
             expect-start-test: pass
             expect-guard: failure
-          # The PR merged with the upstream project's current main.
-          - config: pr-on-upstream
-            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-upstream: 21ca7347063e2806501e913950e089d834c857ff # testcontainers/testcontainers-go main, 2026-12-16
-            set-host: true
-            daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
-            session-bus: false
-            stop-rootful: false
-            discovery: false
-            full-suite: true
-            expect-daemon: rootless
-            expect-rootful-only-tests: skip
-            expect-pause-test: skip
-            expect-start-test: pass
-            expect-guard: success
     steps:
       - name: Runner facts
         run: |
@@ -542,14 +546,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Merge the upstream project's main
-        if: ${{ matrix.merge-upstream != '' }}
+      - name: Merge main
+        if: ${{ matrix.merge-main != '' }}
         env:
-          UPSTREAM_SHA: ${{ matrix.merge-upstream }}
+          MAIN_SHA: ${{ matrix.merge-main }}
         run: |
-          git fetch --no-tags https://github.com/testcontainers/testcontainers-go.git main
+          git fetch --no-tags origin main
           git -c user.name=tmp-validate -c user.email=tmp-validate@users.noreply.github.com \
-            merge --no-edit "${UPSTREAM_SHA}"
+            merge --no-edit "${MAIN_SHA}"
           git log --oneline -n 3
 
       - name: Set up Go

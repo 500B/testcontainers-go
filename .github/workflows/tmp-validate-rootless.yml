@@ -1,7 +1,8 @@
 # TEMPORARY: validates PR #1 (rootless Docker job) on GitHub runners.
 # Lives only on the scratch branch named below. Never merge it.
 # Every configuration checks out the code it tests by commit, so the branch
-# this file sits on does not matter.
+# this file sits on does not matter. "merge-main" merges that commit of main
+# into the checked-out code first, which is what the PR's own pipeline tests.
 name: TEMP validate rootless job
 
 on:
@@ -23,8 +24,7 @@ jobs:
     name: "config: ${{ matrix.config }}"
     runs-on: ubuntu-latest
     timeout-minutes: 50
-    # Same settings as the real job in ci-test-go.yml. GOWORK is set by the
-    # upstream version of that job; no workspace file exists, so it is a no-op.
+    # Same settings as the real job in ci-test-go.yml on main.
     env:
       TESTCONTAINERS_RYUK_DISABLED: "false"
       RYUK_CONNECTION_TIMEOUT: 60s
@@ -36,8 +36,8 @@ jobs:
         include:
           # The job as it is on main today.
           - config: before-pr
-            ref: 7c8ce2644943f1fc4665c4cedcfb1d1aa7bfeabf # main, the PR's base
-            merge-upstream: ""
+            ref: 21ca7347063e2806501e913950e089d834c857ff # main
+            merge-main: ""
             set-host: false
             daemon-config: ""
             session-bus: false
@@ -49,25 +49,10 @@ jobs:
             expect-pause-test: pass
             expect-start-test: pass
             expect-guard: failure
-          # The PR's first commit: DOCKER_HOST only, default cgroup driver.
-          - config: host-only
+          # The PR's commits alone, on the base they were tested on in October.
+          - config: pr-old-base
             ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-upstream: ""
-            set-host: true
-            daemon-config: ""
-            session-bus: false
-            stop-rootful: false
-            discovery: false
-            full-suite: false
-            expect-daemon: rootless
-            expect-rootful-only-tests: skip
-            expect-pause-test: fail
-            expect-start-test: fail
-            expect-guard: success
-          # The PR as it stands.
-          - config: pr-head
-            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-upstream: ""
+            merge-main: ""
             set-host: true
             daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
             session-bus: false
@@ -79,10 +64,40 @@ jobs:
             expect-pause-test: skip
             expect-start-test: pass
             expect-guard: success
+          # The PR as its own pipeline would test it now: merged with main.
+          - config: pr-head
+            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
+            merge-main: 21ca7347063e2806501e913950e089d834c857ff # main
+            set-host: true
+            daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
+            session-bus: false
+            stop-rootful: false
+            discovery: false
+            full-suite: true
+            expect-daemon: rootless
+            expect-rootful-only-tests: skip
+            expect-pause-test: skip
+            expect-start-test: pass
+            expect-guard: success
+          # The PR's first commit: DOCKER_HOST only, default cgroup driver.
+          - config: host-only
+            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
+            merge-main: 21ca7347063e2806501e913950e089d834c857ff # main
+            set-host: true
+            daemon-config: ""
+            session-bus: false
+            stop-rootful: false
+            discovery: false
+            full-suite: false
+            expect-daemon: rootless
+            expect-rootful-only-tests: skip
+            expect-pause-test: fail
+            expect-start-test: fail
+            expect-guard: success
           # The PR, plus no rootful daemon to fall back to.
           - config: no-rootful
             ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-upstream: ""
+            merge-main: 21ca7347063e2806501e913950e089d834c857ff # main
             set-host: true
             daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
             session-bus: false
@@ -97,7 +112,7 @@ jobs:
           # Keep cgroups: let the daemon reach the runner user's systemd session.
           - config: user-session
             ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-upstream: ""
+            merge-main: 21ca7347063e2806501e913950e089d834c857ff # main
             set-host: true
             daemon-config: ""
             session-bus: true
@@ -112,7 +127,7 @@ jobs:
           # No DOCKER_HOST: the library has to find the rootless socket itself.
           - config: discovery
             ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-upstream: ""
+            merge-main: 21ca7347063e2806501e913950e089d834c857ff # main
             set-host: false
             daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
             session-bus: false
@@ -124,21 +139,6 @@ jobs:
             expect-pause-test: skip
             expect-start-test: pass
             expect-guard: failure
-          # The PR merged with the upstream project's current main.
-          - config: pr-on-upstream
-            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-upstream: 21ca7347063e2806501e913950e089d834c857ff # testcontainers/testcontainers-go main, 2026-12-16
-            set-host: true
-            daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
-            session-bus: false
-            stop-rootful: false
-            discovery: false
-            full-suite: true
-            expect-daemon: rootless
-            expect-rootful-only-tests: skip
-            expect-pause-test: skip
-            expect-start-test: pass
-            expect-guard: success
     steps:
       - name: Runner facts
         run: |
@@ -232,14 +232,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Merge the upstream project's main
-        if: ${{ matrix.merge-upstream != '' }}
+      - name: Merge main
+        if: ${{ matrix.merge-main != '' }}
         env:
-          UPSTREAM_SHA: ${{ matrix.merge-upstream }}
+          MAIN_SHA: ${{ matrix.merge-main }}
         run: |
-          git fetch --no-tags https://github.com/testcontainers/testcontainers-go.git main
+          git fetch --no-tags origin main
           git -c user.name=tmp-validate -c user.email=tmp-validate@users.noreply.github.com \
-            merge --no-edit "${UPSTREAM_SHA}"
+            merge --no-edit "${MAIN_SHA}"
           git log --oneline -n 3
 
       - name: Set up Go
