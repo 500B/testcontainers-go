@@ -1,0 +1,431 @@
+# TEMPORARY: validates PR #1 (rootless Docker job) on GitHub runners.
+# Lives only on the scratch branch named below. Never merge it.
+# Every configuration checks out the code it tests by commit, so the branch
+# this file sits on does not matter.
+name: TEMP validate rootless job
+
+on:
+  push:
+    branches:
+      - claude/sharp-gauss-cmza6d
+    paths:
+      - .github/workflows/tmp-validate-rootless.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tmp-validate-rootless
+  cancel-in-progress: true
+
+jobs:
+  config:
+    name: "config: ${{ matrix.config }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    # Same settings as the real job in ci-test-go.yml. GOWORK is set by the
+    # upstream version of that job; no workspace file exists, so it is a no-op.
+    env:
+      TESTCONTAINERS_RYUK_DISABLED: "false"
+      RYUK_CONNECTION_TIMEOUT: 60s
+      RYUK_RECONNECTION_TIMEOUT: 10s
+      GOWORK: "off"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The job as it is on main today.
+          - config: before-pr
+            ref: 7c8ce2644943f1fc4665c4cedcfb1d1aa7bfeabf # main, the PR's base
+            merge-upstream: ""
+            set-host: false
+            daemon-config: ""
+            session-bus: false
+            stop-rootful: false
+            discovery: false
+            full-suite: true
+            expect-daemon: rootful
+            expect-rootful-only-tests: pass
+            expect-pause-test: pass
+            expect-start-test: pass
+            expect-guard: failure
+          # The PR's first commit: DOCKER_HOST only, default cgroup driver.
+          - config: host-only
+            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
+            merge-upstream: ""
+            set-host: true
+            daemon-config: ""
+            session-bus: false
+            stop-rootful: false
+            discovery: false
+            full-suite: false
+            expect-daemon: rootless
+            expect-rootful-only-tests: skip
+            expect-pause-test: fail
+            expect-start-test: fail
+            expect-guard: success
+          # The PR as it stands.
+          - config: pr-head
+            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
+            merge-upstream: ""
+            set-host: true
+            daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
+            session-bus: false
+            stop-rootful: false
+            discovery: false
+            full-suite: true
+            expect-daemon: rootless
+            expect-rootful-only-tests: skip
+            expect-pause-test: skip
+            expect-start-test: pass
+            expect-guard: success
+          # The PR, plus no rootful daemon to fall back to.
+          - config: no-rootful
+            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
+            merge-upstream: ""
+            set-host: true
+            daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
+            session-bus: false
+            stop-rootful: true
+            discovery: false
+            full-suite: true
+            expect-daemon: rootless
+            expect-rootful-only-tests: skip
+            expect-pause-test: skip
+            expect-start-test: pass
+            expect-guard: success
+          # Keep cgroups: let the daemon reach the runner user's systemd session.
+          - config: user-session
+            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
+            merge-upstream: ""
+            set-host: true
+            daemon-config: ""
+            session-bus: true
+            stop-rootful: false
+            discovery: false
+            full-suite: true
+            expect-daemon: rootless
+            expect-rootful-only-tests: skip
+            expect-pause-test: any
+            expect-start-test: any
+            expect-guard: success
+          # No DOCKER_HOST: the library has to find the rootless socket itself.
+          - config: discovery
+            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
+            merge-upstream: ""
+            set-host: false
+            daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
+            session-bus: false
+            stop-rootful: true
+            discovery: true
+            full-suite: false
+            expect-daemon: rootless
+            expect-rootful-only-tests: skip
+            expect-pause-test: skip
+            expect-start-test: pass
+            expect-guard: failure
+          # The PR merged with the upstream project's current main.
+          - config: pr-on-upstream
+            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
+            merge-upstream: 21ca7347063e2806501e913950e089d834c857ff # testcontainers/testcontainers-go main, 2026-12-16
+            set-host: true
+            daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
+            session-bus: false
+            stop-rootful: false
+            discovery: false
+            full-suite: true
+            expect-daemon: rootless
+            expect-rootful-only-tests: skip
+            expect-pause-test: skip
+            expect-start-test: pass
+            expect-guard: success
+    steps:
+      - name: Runner facts
+        run: |
+          set +e
+          id
+          echo "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-<unset>}"
+          echo "DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-<unset>}"
+          ls -la "/run/user/$(id -u)"
+          loginctl show-user "$(id -un)" --no-pager
+          XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user is-system-running
+          XDG_RUNTIME_DIR="/run/user/$(id -u)" busctl --user --no-pager status | head -n 8
+          cat /proc/self/cgroup
+          cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/cgroup.controllers"
+          cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers"
+          systemctl is-active docker.service docker.socket
+          ls -la /var/run/docker.sock /etc/docker/daemon.json
+          docker --host unix:///var/run/docker.sock info \
+            --format 'runner daemon: version={{.ServerVersion}} cgroup-driver={{.CgroupDriver}} images={{.Images}} security={{.SecurityOptions}}'
+          exit 0
+
+      - name: Make the runner user's systemd session reachable
+        if: ${{ matrix.session-bus }}
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          uid="$(id -u)"
+          for _ in $(seq 1 30); do
+            [ -S "/run/user/${uid}/bus" ] && break
+            sleep 1
+          done
+          ls -la "/run/user/${uid}/"
+          [ -S "/run/user/${uid}/bus" ]
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${uid}/bus" >> "${GITHUB_ENV}"
+
+      - name: Setup rootless Docker
+        id: docker
+        uses: docker/setup-docker-action@2bf61fb9464cc67f0cbdeabed6aa0380accd1c70 # v5.5.0
+        with:
+          rootless: true
+          set-host: ${{ matrix.set-host }}
+          daemon-config: ${{ matrix.daemon-config }}
+
+      - name: Stop rootful Docker
+        if: ${{ matrix.stop-rootful }}
+        run: |
+          sudo systemctl stop docker.socket docker.service
+          sudo rm -f /var/run/docker.sock
+          if docker --host unix:///var/run/docker.sock version > /dev/null 2>&1; then
+            echo "::error::The rootful daemon still answers on /var/run/docker.sock"
+            exit 1
+          fi
+
+      - name: Let the library discover the rootless socket
+        if: ${{ matrix.discovery }}
+        env:
+          ROOTLESS_SOCK: ${{ steps.docker.outputs.sock }}
+        run: echo "XDG_RUNTIME_DIR=$(dirname "${ROOTLESS_SOCK#unix://}")" >> "${GITHUB_ENV}"
+
+      # Verbatim copy of the step the PR adds.
+      - name: Verify the tests use rootless Docker
+        id: guard
+        continue-on-error: true
+        run: |
+          if [ -z "${DOCKER_HOST:-}" ]; then
+            echo "::error::DOCKER_HOST is not set: the tests would not run against rootless Docker"
+            exit 1
+          fi
+          if ! docker info --format '{{json .SecurityOptions}}' | grep -q 'name=rootless'; then
+            echo "::error::The Docker daemon at ${DOCKER_HOST} is not running in rootless mode"
+            exit 1
+          fi
+          echo "Testcontainers will use rootless Docker at ${DOCKER_HOST}"
+
+      - name: What the Docker CLI sees and can do
+        run: |
+          set +e
+          echo "DOCKER_HOST=${DOCKER_HOST:-<unset>}  context=$(docker context show)"
+          docker info --format 'CLI daemon: version={{.ServerVersion}} cgroup-driver={{.CgroupDriver}} security={{.SecurityOptions}} root={{.DockerRootDir}}'
+          docker run -d --name tc-probe alpine:3 sleep 300
+          echo "docker run exit code: $?"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user list-units --no-pager 'docker-*.scope'
+          docker pause tc-probe
+          echo "docker pause exit code: $?"
+          docker unpause tc-probe
+          docker rm -f tc-probe
+          exit 0
+
+      - name: Check out the code under test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Merge the upstream project's main
+        if: ${{ matrix.merge-upstream != '' }}
+        env:
+          UPSTREAM_SHA: ${{ matrix.merge-upstream }}
+        run: |
+          git fetch --no-tags https://github.com/testcontainers/testcontainers-go.git main
+          git -c user.name=tmp-validate -c user.email=tmp-validate@users.noreply.github.com \
+            merge --no-edit "${UPSTREAM_SHA}"
+          git log --oneline -n 3
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: 1.26.x
+          cache-dependency-path: go.sum
+
+      - name: ensure compilation
+        run: go build ./...
+
+      # A live recording: the daemon only keeps its last 256 events.
+      - name: Record what each daemon is asked to do
+        env:
+          ROOTLESS_SOCK: ${{ steps.docker.outputs.sock }}
+        run: |
+          record() {
+            nohup docker --host "$2" events \
+              --format '{{.Time}} {{.Type}} {{.Action}} {{.Actor.Attributes.image}} {{.Actor.Attributes.name}}' \
+              > "${RUNNER_TEMP}/events-$1.log" 2>&1 &
+          }
+          record rootless "${ROOTLESS_SOCK}"
+          if docker --host unix:///var/run/docker.sock version > /dev/null 2>&1; then
+            record rootful unix:///var/run/docker.sock
+          fi
+          sleep 2
+
+      - name: What Testcontainers resolves, and four telltale tests
+        run: |
+          set +e
+          go test -count=1 -v \
+            -run '^(TestContainerCapAdd|TestDockerContainerResources|TestGenericContainer_pause_start_withReuse|TestGenericContainer_stop_start_withReuse)$' \
+            . 2>&1 | tee "${RUNNER_TEMP}/probe.log"
+          exit 0
+
+      - name: Compare with what this configuration should do
+        id: compare
+        env:
+          ROOTLESS_SOCK: ${{ steps.docker.outputs.sock }}
+          GUARD: ${{ steps.guard.outcome }}
+          EXPECT_DAEMON: ${{ matrix.expect-daemon }}
+          EXPECT_ROOTFUL_ONLY: ${{ matrix.expect-rootful-only-tests }}
+          EXPECT_PAUSE: ${{ matrix.expect-pause-test }}
+          EXPECT_START: ${{ matrix.expect-start-test }}
+          EXPECT_GUARD: ${{ matrix.expect-guard }}
+        run: |
+          probe="${RUNNER_TEMP}/probe.log"
+          outcome() {
+            case "$(grep -a -E -m1 -- "^--- (PASS|FAIL|SKIP): $1 " "${probe}")" in
+              "--- PASS"*) echo pass ;;
+              "--- FAIL"*) echo fail ;;
+              "--- SKIP"*) echo skip ;;
+              *) echo missing ;;
+            esac
+          }
+          resolved="$(grep -a -o 'Resolved Docker Host: [^ ]*' "${probe}" | sort -u | sed 's/^Resolved Docker Host: //')"
+          case "${resolved}" in
+            "${ROOTLESS_SOCK}") daemon=rootless ;;
+            unix:///var/run/docker.sock) daemon=rootful ;;
+            *) daemon="unknown (${resolved})" ;;
+          esac
+          cap="$(outcome TestContainerCapAdd)"
+          res="$(outcome TestDockerContainerResources)"
+          rootful_only="${cap}"
+          if [ "${cap}" != "${res}" ]; then rootful_only="mixed (${cap}/${res})"; fi
+          start="$(outcome TestGenericContainer_stop_start_withReuse)"
+          echo "start=${start}" >> "${GITHUB_OUTPUT}"
+
+          failed=0
+          {
+            echo "| check | expected | actual |"
+            echo "|---|---|---|"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          check() {
+            echo "| $1 | $2 | $3 |" >> "${GITHUB_STEP_SUMMARY}"
+            echo "$1: expected $2, actual $3"
+            if [ "$2" != "any" ] && [ "$2" != "$3" ]; then failed=1; fi
+          }
+          check "daemon Testcontainers resolves" "${EXPECT_DAEMON}" "${daemon}"
+          check "rootful-only tests" "${EXPECT_ROOTFUL_ONLY}" "${rootful_only}"
+          check "pause test" "${EXPECT_PAUSE}" "$(outcome TestGenericContainer_pause_start_withReuse)"
+          check "stop/start test" "${EXPECT_START}" "${start}"
+          check "PR's verify step" "${EXPECT_GUARD}" "${GUARD}"
+          exit "${failed}"
+
+      # Only worth running when the daemon can start containers at all.
+      - name: go test
+        if: ${{ matrix.full-suite && steps.compare.outputs.start == 'pass' }}
+        timeout-minutes: 30
+        run: |
+          set -o pipefail
+          make test-unit 2>&1 | tee "${RUNNER_TEMP}/suite.log"
+
+      - name: Run checker
+        if: ${{ matrix.full-suite && steps.compare.outputs.start == 'pass' }}
+        run: ./scripts/check_environment.sh
+
+      - name: Suite totals, skipped and failed tests
+        if: ${{ always() }}
+        run: |
+          if [ -f "${RUNNER_TEMP}/suite.log" ]; then
+            {
+              echo ""
+              echo '```'
+              sed 's/\x1b\[[0-9;]*m//g' "${RUNNER_TEMP}/suite.log" | grep -a -E '^(DONE |=== (SKIP|FAIL): )' | sort -u
+              echo '```'
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Which daemon did the work
+        if: ${{ always() }}
+        env:
+          EXPECT_DAEMON: ${{ matrix.expect-daemon }}
+        run: |
+          count() {
+            if [ -f "${RUNNER_TEMP}/events-$1.log" ]; then
+              grep -a -c ' container create ' "${RUNNER_TEMP}/events-$1.log" || true
+            else
+              echo "not recorded"
+            fi
+          }
+          rootless="$(count rootless)"
+          rootful="$(count rootful)"
+          echo "containers created on the rootless daemon: ${rootless}"
+          echo "containers created on the rootful daemon:  ${rootful}"
+          {
+            echo ""
+            echo "| daemon | containers created |"
+            echo "|---|---|"
+            echo "| rootless | ${rootless} |"
+            echo "| rootful | ${rootful} |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          echo "::group::rootful daemon events (first 100)"
+          head -n 100 "${RUNNER_TEMP}/events-rootful.log" 2> /dev/null || true
+          echo "::endgroup::"
+          if [ "${EXPECT_DAEMON}" = "rootless" ] && [ "${rootful}" != "0" ] && [ "${rootful}" != "not recorded" ]; then
+            echo "::error::${rootful} containers were created on the rootful daemon"
+            exit 1
+          fi
+          if [ "${EXPECT_DAEMON}" = "rootful" ] && [ "${rootless}" != "0" ] && [ "${rootless}" != "not recorded" ]; then
+            echo "::error::${rootless} containers were created on the rootless daemon"
+            exit 1
+          fi
+
+  # The PR's verify step must reject a wrong daemon, not only a missing DOCKER_HOST.
+  guard:
+    name: "guard rejects ${{ matrix.case }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: a rootful daemon
+            docker-host: unix:///var/run/docker.sock
+          - case: a dead socket
+            docker-host: unix:///tmp/no-such-docker.sock
+    steps:
+      - name: Setup rootless Docker
+        uses: docker/setup-docker-action@2bf61fb9464cc67f0cbdeabed6aa0380accd1c70 # v5.5.0
+        with:
+          rootless: true
+          set-host: true
+          daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
+
+      - name: Point DOCKER_HOST somewhere else
+        env:
+          WRONG_HOST: ${{ matrix.docker-host }}
+        run: echo "DOCKER_HOST=${WRONG_HOST}" >> "${GITHUB_ENV}"
+
+      # Verbatim copy of the step the PR adds.
+      - name: Verify the tests use rootless Docker
+        id: guard
+        continue-on-error: true
+        run: |
+          if [ -z "${DOCKER_HOST:-}" ]; then
+            echo "::error::DOCKER_HOST is not set: the tests would not run against rootless Docker"
+            exit 1
+          fi
+          if ! docker info --format '{{json .SecurityOptions}}' | grep -q 'name=rootless'; then
+            echo "::error::The Docker daemon at ${DOCKER_HOST} is not running in rootless mode"
+            exit 1
+          fi
+          echo "Testcontainers will use rootless Docker at ${DOCKER_HOST}"
+
+      - name: The verify step must have failed
+        env:
+          GUARD: ${{ steps.guard.outcome }}
+        run: test "${GUARD}" = "failure"
