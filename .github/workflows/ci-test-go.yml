@@ -126,6 +126,13 @@ jobs:
           # without DOCKER_HOST it uses the runner's rootful /var/run/docker.sock.
           set-host: true
 
+      # Leave Testcontainers nothing to fall back to.
+      - name: Stop rootful Docker
+        if: ${{ inputs.rootless-docker }}
+        run: |
+          sudo systemctl stop docker.socket docker.service
+          sudo rm -f /var/run/docker.sock
+
       # A bare `docker info` passes through the action's CLI context even when the
       # tests would use the rootful daemon, so require DOCKER_HOST as well.
       - name: Verify the tests use rootless Docker
