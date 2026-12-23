@@ -1,8 +1,8 @@
 # TEMPORARY: validates PR #1 (rootless Docker job) on GitHub runners.
 # Lives only on the scratch branch named below. Never merge it.
-# Every configuration checks out the code it tests by commit, so the branch
-# this file sits on does not matter. "merge-main" merges that commit of main
-# into the checked-out code first, which is what the PR's own pipeline tests.
+# Second version, for the stability check (Step 4 of plan.md). It repeats the
+# job setup the first run pointed to, on main as it is, with no test changes.
+# The first version, which compared seven setups, is at commit f239b37d.
 name: TEMP validate rootless job
 
 on:
@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   config:
-    name: "config: ${{ matrix.config }}"
+    name: "${{ matrix.config }} #${{ matrix.attempt }} (Go ${{ matrix.go-version }})"
     runs-on: ubuntu-latest
     timeout-minutes: 50
     # Same settings as the real job in ci-test-go.yml on main.
@@ -33,112 +33,27 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # final: the setup plan.md recommends.
+        # final-ports: the same, plus the host's outgoing connections moved
+        # away from the ports Docker publishes.
+        config: [final, final-ports]
+        attempt: [1, 2, 3, 4, 5]
         include:
-          # The job as it is on main today.
-          - config: before-pr
-            ref: 21ca7347063e2806501e913950e089d834c857ff # main
-            merge-main: ""
-            set-host: false
-            daemon-config: ""
-            session-bus: false
-            stop-rootful: false
-            discovery: false
-            full-suite: true
-            expect-daemon: rootful
-            expect-rootful-only-tests: pass
-            expect-pause-test: pass
-            expect-start-test: pass
-            expect-guard: failure
-          # The PR's commits alone, on the base they were tested on in October.
-          - config: pr-old-base
-            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-main: ""
-            set-host: true
-            daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
-            session-bus: false
-            stop-rootful: false
-            discovery: false
-            full-suite: true
-            expect-daemon: rootless
-            expect-rootful-only-tests: skip
-            expect-pause-test: skip
-            expect-start-test: pass
-            expect-guard: success
-          # The PR as its own pipeline would test it now: merged with main.
-          - config: pr-head
-            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-main: 21ca7347063e2806501e913950e089d834c857ff # main
-            set-host: true
-            daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
-            session-bus: false
-            stop-rootful: false
-            discovery: false
-            full-suite: true
-            expect-daemon: rootless
-            expect-rootful-only-tests: skip
-            expect-pause-test: skip
-            expect-start-test: pass
-            expect-guard: success
-          # The PR's first commit: DOCKER_HOST only, default cgroup driver.
-          - config: host-only
-            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-main: 21ca7347063e2806501e913950e089d834c857ff # main
-            set-host: true
-            daemon-config: ""
-            session-bus: false
-            stop-rootful: false
-            discovery: false
-            full-suite: false
-            expect-daemon: rootless
-            expect-rootful-only-tests: skip
-            expect-pause-test: fail
-            expect-start-test: fail
-            expect-guard: success
-          # The PR, plus no rootful daemon to fall back to.
-          - config: no-rootful
-            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-main: 21ca7347063e2806501e913950e089d834c857ff # main
-            set-host: true
-            daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
-            session-bus: false
-            stop-rootful: true
-            discovery: false
-            full-suite: true
-            expect-daemon: rootless
-            expect-rootful-only-tests: skip
-            expect-pause-test: skip
-            expect-start-test: pass
-            expect-guard: success
-          # Keep cgroups: let the daemon reach the runner user's systemd session.
-          - config: user-session
-            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-main: 21ca7347063e2806501e913950e089d834c857ff # main
-            set-host: true
-            daemon-config: ""
-            session-bus: true
-            stop-rootful: false
-            discovery: false
-            full-suite: true
-            expect-daemon: rootless
-            expect-rootful-only-tests: skip
-            expect-pause-test: any
-            expect-start-test: any
-            expect-guard: success
-          # No DOCKER_HOST: the library has to find the rootless socket itself.
-          - config: discovery
-            ref: 34b132538b63a7c1ad6142d28aeb4c40af45ad5a # PR head
-            merge-main: 21ca7347063e2806501e913950e089d834c857ff # main
-            set-host: false
-            daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
-            session-bus: false
-            stop-rootful: true
-            discovery: true
-            full-suite: false
-            expect-daemon: rootless
-            expect-rootful-only-tests: skip
-            expect-pause-test: skip
-            expect-start-test: pass
-            expect-guard: failure
+          - config: final
+            host-port-range: ""
+          - config: final-ports
+            host-port-range: "40000 60999"
+          # The real job runs on both Go versions.
+          - attempt: 1
+            go-version: 1.26.x
+          - attempt: 2
+            go-version: 1.27.x
+          - attempt: 3
+            go-version: 1.26.x
+          - attempt: 4
+            go-version: 1.27.x
+          - attempt: 5
+            go-version: 1.26.x
     steps:
       - name: Runner facts
         run: |
@@ -149,54 +64,40 @@ jobs:
           ls -la "/run/user/$(id -u)"
           loginctl show-user "$(id -un)" --no-pager
           XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user is-system-running
-          XDG_RUNTIME_DIR="/run/user/$(id -u)" busctl --user --no-pager status | head -n 8
           cat /proc/self/cgroup
-          cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/cgroup.controllers"
           cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers"
           systemctl is-active docker.service docker.socket
-          ls -la /var/run/docker.sock /etc/docker/daemon.json
           docker --host unix:///var/run/docker.sock info \
             --format 'runner daemon: version={{.ServerVersion}} cgroup-driver={{.CgroupDriver}} images={{.Images}} security={{.SecurityOptions}}'
           exit 0
 
-      - name: Make the runner user's systemd session reachable
-        if: ${{ matrix.session-bus }}
+      # ---- The next four steps are the recommended job setup, as in plan.md. ----
+
+      # Rootless Docker asks the user's systemd session to create a cgroup for
+      # each container. The setup action replaces XDG_RUNTIME_DIR, which is how
+      # that session is normally found, so name the session's bus explicitly.
+      - name: Let rootless Docker reach the runner's systemd session
         run: |
-          sudo loginctl enable-linger "$(id -un)"
-          uid="$(id -u)"
-          for _ in $(seq 1 30); do
-            [ -S "/run/user/${uid}/bus" ] && break
-            sleep 1
-          done
-          ls -la "/run/user/${uid}/"
-          [ -S "/run/user/${uid}/bus" ]
-          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${uid}/bus" >> "${GITHUB_ENV}"
+          bus="/run/user/$(id -u)/bus"
+          if [ ! -S "${bus}" ]; then
+            echo "::error::No systemd user session for $(id -un): ${bus} is missing"
+            exit 1
+          fi
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=${bus}" >> "${GITHUB_ENV}"
 
       - name: Setup rootless Docker
         id: docker
         uses: docker/setup-docker-action@2bf61fb9464cc67f0cbdeabed6aa0380accd1c70 # v5.5.0
         with:
           rootless: true
-          set-host: ${{ matrix.set-host }}
-          daemon-config: ${{ matrix.daemon-config }}
+          set-host: true
 
+      # Leave Testcontainers nothing to fall back to.
       - name: Stop rootful Docker
-        if: ${{ matrix.stop-rootful }}
         run: |
           sudo systemctl stop docker.socket docker.service
           sudo rm -f /var/run/docker.sock
-          if docker --host unix:///var/run/docker.sock version > /dev/null 2>&1; then
-            echo "::error::The rootful daemon still answers on /var/run/docker.sock"
-            exit 1
-          fi
 
-      - name: Let the library discover the rootless socket
-        if: ${{ matrix.discovery }}
-        env:
-          ROOTLESS_SOCK: ${{ steps.docker.outputs.sock }}
-        run: echo "XDG_RUNTIME_DIR=$(dirname "${ROOTLESS_SOCK#unix://}")" >> "${GITHUB_ENV}"
-
-      # Verbatim copy of the step the PR adds.
       - name: Verify the tests use rootless Docker
         id: guard
         continue-on-error: true
@@ -205,23 +106,46 @@ jobs:
             echo "::error::DOCKER_HOST is not set: the tests would not run against rootless Docker"
             exit 1
           fi
-          if ! docker info --format '{{json .SecurityOptions}}' | grep -q 'name=rootless'; then
+          if ! security_options="$(docker info --format '{{json .SecurityOptions}}')"; then
+            echo "::error::Cannot reach the Docker daemon at ${DOCKER_HOST}"
+            exit 1
+          fi
+          if [[ "${security_options}" != *name=rootless* ]]; then
             echo "::error::The Docker daemon at ${DOCKER_HOST} is not running in rootless mode"
             exit 1
           fi
           echo "Testcontainers will use rootless Docker at ${DOCKER_HOST}"
+
+      # ---- End of the recommended setup. The rest is measurement. ----
+
+      # After the daemon has started, so that Docker keeps publishing from the
+      # bottom of the default range while the host's own connections move up.
+      - name: Move the host's outgoing connections off the ports Docker publishes
+        if: ${{ matrix.host-port-range != '' }}
+        env:
+          HOST_PORT_RANGE: ${{ matrix.host-port-range }}
+        run: sudo sysctl -w net.ipv4.ip_local_port_range="${HOST_PORT_RANGE}"
 
       - name: What the Docker CLI sees and can do
         run: |
           set +e
           echo "DOCKER_HOST=${DOCKER_HOST:-<unset>}  context=$(docker context show)"
           docker info --format 'CLI daemon: version={{.ServerVersion}} cgroup-driver={{.CgroupDriver}} security={{.SecurityOptions}} root={{.DockerRootDir}}'
-          docker run -d --name tc-probe alpine:3 sleep 300
+          if docker --host unix:///var/run/docker.sock version > /dev/null 2>&1; then
+            echo "rootful daemon: still answers"
+          else
+            echo "rootful daemon: gone"
+          fi
+          docker run -d --name tc-probe -p 80 alpine:3 sleep 300
           echo "docker run exit code: $?"
           XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user list-units --no-pager 'docker-*.scope'
           docker pause tc-probe
           echo "docker pause exit code: $?"
           docker unpause tc-probe
+          echo "host ip_local_port_range: $(cat /proc/sys/net/ipv4/ip_local_port_range)"
+          first_port="$(docker port tc-probe 80/tcp | head -n 1 | sed 's/.*://')"
+          echo "first published port: ${first_port:-<none>}"
+          echo "PORT_BASE=${first_port:-32768}" >> "${GITHUB_ENV}"
           docker rm -f tc-probe
           # A daemon without cgroups ignores the limit and prints "max".
           echo "memory.max under --memory 64m: $(docker run --rm --memory 64m alpine:3 cat /sys/fs/cgroup/memory.max 2>&1 | tail -n 1)"
@@ -230,44 +154,45 @@ jobs:
       - name: Check out the code under test
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ matrix.ref }}
+          ref: 21ca7347063e2806501e913950e089d834c857ff # main
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Merge main
-        if: ${{ matrix.merge-main != '' }}
-        env:
-          MAIN_SHA: ${{ matrix.merge-main }}
-        run: |
-          git fetch --no-tags origin main
-          git -c user.name=tmp-validate -c user.email=tmp-validate@users.noreply.github.com \
-            merge --no-edit "${MAIN_SHA}"
-          git log --oneline -n 3
 
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: 1.26.x
+          go-version: ${{ matrix.go-version }}
           cache-dependency-path: go.sum
 
       - name: ensure compilation
         run: go build ./...
 
       # A live recording: the daemon only keeps its last 256 events.
-      - name: Record what each daemon is asked to do
+      - name: Record what the daemon is asked to do
         env:
           ROOTLESS_SOCK: ${{ steps.docker.outputs.sock }}
         run: |
-          record() {
-            nohup docker --host "$2" events \
-              --format '{{.Time}} {{.Type}} {{.Action}} {{.Actor.Attributes.image}} {{.Actor.Attributes.name}}' \
-              > "${RUNNER_TEMP}/events-$1.log" 2>&1 &
-          }
-          record rootless "${ROOTLESS_SOCK}"
-          if docker --host unix:///var/run/docker.sock version > /dev/null 2>&1; then
-            record rootful unix:///var/run/docker.sock
-          fi
+          nohup docker --host "${ROOTLESS_SOCK}" events \
+            --format '{{.Time}} {{.Type}} {{.Action}} {{.Actor.Attributes.image}} {{.Actor.Attributes.name}}' \
+            > "${RUNNER_TEMP}/events-rootless.log" 2>&1 &
           sleep 2
+
+      # Once a second: every TCP socket on the host whose local port is one of
+      # the next 1800 ports Docker will publish. Each line is
+      # "time state local-address peer-address".
+      - name: Record the host's sockets on the ports Docker publishes
+        run: |
+          cat > "${RUNNER_TEMP}/sample-ports.sh" <<EOF
+          while :; do
+            now="\$(date -u +%H:%M:%S)"
+            ss -Htan 'sport >= :${PORT_BASE} and sport <= :$((PORT_BASE + 1800))' | awk -v now="\${now}" '{print now, \$1, \$4, \$5}'
+            sleep 1
+          done
+          EOF
+          cat "${RUNNER_TEMP}/sample-ports.sh"
+          nohup bash "${RUNNER_TEMP}/sample-ports.sh" > "${RUNNER_TEMP}/ports.log" 2>&1 &
+          sleep 2
+          head -n 5 "${RUNNER_TEMP}/ports.log"
 
       - name: What Testcontainers resolves, and four telltale tests
         run: |
@@ -277,16 +202,11 @@ jobs:
             . 2>&1 | tee "${RUNNER_TEMP}/probe.log"
           exit 0
 
-      - name: Compare with what this configuration should do
+      - name: Compare with what this setup should do
         id: compare
         env:
           ROOTLESS_SOCK: ${{ steps.docker.outputs.sock }}
           GUARD: ${{ steps.guard.outcome }}
-          EXPECT_DAEMON: ${{ matrix.expect-daemon }}
-          EXPECT_ROOTFUL_ONLY: ${{ matrix.expect-rootful-only-tests }}
-          EXPECT_PAUSE: ${{ matrix.expect-pause-test }}
-          EXPECT_START: ${{ matrix.expect-start-test }}
-          EXPECT_GUARD: ${{ matrix.expect-guard }}
         run: |
           probe="${RUNNER_TEMP}/probe.log"
           outcome() {
@@ -318,20 +238,20 @@ jobs:
           check() {
             echo "| $1 | $2 | $3 |" >> "${GITHUB_STEP_SUMMARY}"
             echo "$1: expected $2, actual $3"
-            if [ "$2" != "any" ] && [ "$2" != "$3" ]; then failed=1; fi
+            if [ "$2" != "$3" ]; then failed=1; fi
           }
-          check "daemon Testcontainers resolves" "${EXPECT_DAEMON}" "${daemon}"
-          check "rootful-only tests" "${EXPECT_ROOTFUL_ONLY}" "${rootful_only}"
-          check "pause test" "${EXPECT_PAUSE}" "$(outcome TestGenericContainer_pause_start_withReuse)"
-          check "stop/start test" "${EXPECT_START}" "${start}"
-          check "PR's verify step" "${EXPECT_GUARD}" "${GUARD}"
+          check "daemon Testcontainers resolves" rootless "${daemon}"
+          check "rootful-only tests" skip "${rootful_only}"
+          check "pause test" pass "$(outcome TestGenericContainer_pause_start_withReuse)"
+          check "stop/start test" pass "${start}"
+          check "verify step" success "${GUARD}"
           exit "${failed}"
 
       # Only worth running when the daemon can start containers at all. It runs
       # even when the comparison above disagreed, so a surprise costs no data.
       - name: go test
         id: suite
-        if: ${{ !cancelled() && matrix.full-suite && steps.compare.outputs.start == 'pass' }}
+        if: ${{ !cancelled() && steps.compare.outputs.start == 'pass' }}
         timeout-minutes: 30
         run: |
           set -o pipefail
@@ -356,40 +276,48 @@ jobs:
 
       - name: Which daemon did the work
         if: ${{ always() }}
-        env:
-          EXPECT_DAEMON: ${{ matrix.expect-daemon }}
         run: |
-          count() {
-            if [ -f "${RUNNER_TEMP}/events-$1.log" ]; then
-              grep -a -c ' container create ' "${RUNNER_TEMP}/events-$1.log" || true
-            else
-              echo "not recorded"
-            fi
-          }
-          rootless="$(count rootless)"
-          rootful="$(count rootful)"
-          echo "containers created on the rootless daemon: ${rootless}"
-          echo "containers created on the rootful daemon:  ${rootful}"
-          {
-            echo ""
-            echo "| daemon | containers created |"
-            echo "|---|---|"
-            echo "| rootless | ${rootless} |"
-            echo "| rootful | ${rootful} |"
-          } >> "${GITHUB_STEP_SUMMARY}"
-          echo "::group::rootful daemon events (first 100)"
-          head -n 100 "${RUNNER_TEMP}/events-rootful.log" 2> /dev/null || true
-          echo "::endgroup::"
-          if [ "${EXPECT_DAEMON}" = "rootless" ] && [ "${rootful}" != "0" ] && [ "${rootful}" != "not recorded" ]; then
-            echo "::error::${rootful} containers were created on the rootful daemon"
+          if [ -f "${RUNNER_TEMP}/events-rootless.log" ]; then
+            echo "containers created on the rootless daemon: $(grep -a -c ' container create ' "${RUNNER_TEMP}/events-rootless.log" || true)"
+          else
+            echo "containers created on the rootless daemon: not recorded"
+          fi
+          if docker --host unix:///var/run/docker.sock version > /dev/null 2>&1; then
+            echo "::error::The rootful daemon answers on /var/run/docker.sock after the tests"
             exit 1
           fi
-          if [ "${EXPECT_DAEMON}" = "rootful" ] && [ "${rootless}" != "0" ] && [ "${rootless}" != "not recorded" ]; then
-            echo "::error::${rootless} containers were created on the rootless daemon"
-            exit 1
-          fi
+          echo "rootful daemon: still gone"
 
-  # The PR's verify step must reject a wrong daemon, not only a missing DOCKER_HOST.
+      # A published port fails with "address already in use" when another
+      # socket on the host already holds that port number.
+      - name: Published-port collisions
+        if: ${{ always() }}
+        run: |
+          suite="${RUNNER_TEMP}/suite.log"
+          ports="${RUNNER_TEMP}/ports.log"
+          if [ ! -f "${suite}" ] || [ ! -f "${ports}" ]; then
+            echo "nothing recorded"
+            exit 0
+          fi
+          collided="$(grep -a -o -E 'listen tcp4 0\.0\.0\.0:[0-9]+: bind: address already in use' "${suite}" | sed -E 's/.*:([0-9]+): bind.*/\1/' | sort -u | tr '\n' ' ')"
+          echo "published-port collisions (distinct ports): $(echo "${collided}" | wc -w) [ ${collided}]"
+          awk '$2 == "LISTEN" {print $3}' "${ports}" | sed 's/.*://' | sort -u > "${RUNNER_TEMP}/ports-listening.txt"
+          awk '$2 != "LISTEN" {print $3}' "${ports}" | sed 's/.*://' | sort -u > "${RUNNER_TEMP}/ports-other.txt"
+          echo "sampler: $(awk '{print $1}' "${ports}" | sort -u | wc -l) seconds with sockets, range ${PORT_BASE}-$((PORT_BASE + 1800))"
+          echo "ports in that range that had a listener: $(wc -l < "${RUNNER_TEMP}/ports-listening.txt")"
+          echo "ports in that range held only by sockets that were not listening: $(comm -13 "${RUNNER_TEMP}/ports-listening.txt" "${RUNNER_TEMP}/ports-other.txt" | wc -l)"
+          for port in ${collided}; do
+            echo "::group::sockets recorded on port ${port}"
+            awk -v p=":${port}" '$3 ~ p"$"' "${ports}" | awk '{print $2, $3, $4}' | sort | uniq -c
+            awk -v p=":${port}" '$3 ~ p"$"' "${ports}" | head -n 3
+            awk -v p=":${port}" '$3 ~ p"$"' "${ports}" | tail -n 3
+            echo "::endgroup::"
+          done
+          echo "::group::who the non-listening sockets talk to (top 15, state and peer address)"
+          awk '$2 != "LISTEN" {sub(/:[0-9]+$/, "", $4); print $2, $4}' "${ports}" | sort | uniq -c | sort -rn | head -n 15
+          echo "::endgroup::"
+
+  # The recommended verify step must reject a wrong daemon and a missing DOCKER_HOST.
   guard:
     name: "guard rejects ${{ matrix.case }}"
     runs-on: ubuntu-latest
@@ -402,20 +330,30 @@ jobs:
             docker-host: unix:///var/run/docker.sock
           - case: a dead socket
             docker-host: unix:///tmp/no-such-docker.sock
+          - case: an empty DOCKER_HOST
+            docker-host: ""
     steps:
+      - name: Let rootless Docker reach the runner's systemd session
+        run: |
+          bus="/run/user/$(id -u)/bus"
+          if [ ! -S "${bus}" ]; then
+            echo "::error::No systemd user session for $(id -un): ${bus} is missing"
+            exit 1
+          fi
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=${bus}" >> "${GITHUB_ENV}"
+
       - name: Setup rootless Docker
         uses: docker/setup-docker-action@2bf61fb9464cc67f0cbdeabed6aa0380accd1c70 # v5.5.0
         with:
           rootless: true
           set-host: true
-          daemon-config: '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}'
 
       - name: Point DOCKER_HOST somewhere else
         env:
           WRONG_HOST: ${{ matrix.docker-host }}
         run: echo "DOCKER_HOST=${WRONG_HOST}" >> "${GITHUB_ENV}"
 
-      # Verbatim copy of the step the PR adds.
+      # Same step as in the job above.
       - name: Verify the tests use rootless Docker
         id: guard
         continue-on-error: true
@@ -424,7 +362,11 @@ jobs:
             echo "::error::DOCKER_HOST is not set: the tests would not run against rootless Docker"
             exit 1
           fi
-          if ! docker info --format '{{json .SecurityOptions}}' | grep -q 'name=rootless'; then
+          if ! security_options="$(docker info --format '{{json .SecurityOptions}}')"; then
+            echo "::error::Cannot reach the Docker daemon at ${DOCKER_HOST}"
+            exit 1
+          fi
+          if [[ "${security_options}" != *name=rootless* ]]; then
             echo "::error::The Docker daemon at ${DOCKER_HOST} is not running in rootless mode"
             exit 1
           fi
