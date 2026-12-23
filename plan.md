@@ -2,28 +2,31 @@
 
 **Subject:** [500B/testcontainers-go#1](https://github.com/500B/testcontainers-go/pull/1), "fix(ci): run the rootless Docker job against rootless Docker". Head `34b1325`, 2 commits, +38/−6 in 2 files. It was opened and tested on `main` at `7c8ce26`. `main` is now at `21ca734`, 98 commits further on.
 
-**Written:** 21 December 2026. Updated the same day, after the fork's `main` was brought level with the upstream project, and on 23 December, when the temporary workflow was started.
+**Written:** 21 December 2026. Results added on 23 December 2026, after two runs of a temporary workflow on GitHub's runners.
 
-**Status:** Step 2 ran on 23 December ([run 51275615744](https://github.com/500B/testcontainers-go/actions/runs/51275615744)). Its results are not written into this document yet; the sections below still describe the position before it. Step 4, the stability run, was started the same day with the second version of the workflow, which is the one in the appendix. The PR's own branch is untouched.
+**Status:** Steps 1 to 4 and 6 are done. The PR does not pass on today's `main`, and it needs the changes listed under "The job I recommend". Step 5, making those changes on the PR's branch, waits for your go-ahead. The PR's branch is untouched.
 
 Line numbers refer to `main` at `21ca734`, or to the PR's branch where it says so.
 
 ## Summary
 
-1. **The problem is real.** Since December 2024 the CI job "Test with Rootless Docker" has started a rootless Docker daemon and then run the whole core test suite on the runner's ordinary, rootful daemon. The job stayed green, so nothing flagged it.
-2. **The PR fixes it.** Its CI run on 22 October 2026 shows both rootless jobs passing with every test on the rootless daemon: 811 tests, 10 skipped, none failed. The other test jobs were unaffected.
-3. **The PR is close to the best fix, but two of its choices are not settled.**
-   - It leaves the rootful daemon running. Testcontainers quietly falls back to that daemon whenever the rootless one doesn't answer, so the job could go back to testing the wrong daemon and still pass. Stopping the rootful daemon (two lines) would rule that out. Nobody has tried it.
-   - It makes the rootless daemon run containers without cgroups. That costs one test and needs a change to test code. Giving the daemon access to the runner user's systemd session might avoid both. Nobody has tried that either; the PR lists it as a follow-up.
-4. **The evidence is two months old.** The job installs whichever Docker is newest on the day (29.9.2 then, at least 29.9.3 now). `main` has since moved 98 commits ahead of the PR, with about 3,100 changed lines in the core tests that have never run on a rootless daemon.
-5. **What settles it:** one run of a temporary workflow on GitHub's runners, about 20 minutes. It is in the appendix, linted, and was started on 23 December. Its results are not in this document yet.
+1. **The problem is real, and it is now observed.** On today's `main`, the CI job "Test with Rootless Docker" created 440 containers on the runner's ordinary, rootful daemon and none on the rootless daemon it had just started. It has done this since December 2024, and it stayed green.
+2. **The PR fixed that in October. It fails on today's `main`.** The PR makes the rootless daemon run containers without cgroups, and such a daemon cannot pause a container. A test added to `main` since October pauses a container too. It fails on every attempt, so the PR cannot merge as it is.
+3. **A different setup for the daemon does better.** The runner user has a systemd session. The rootless daemon cannot find it, because the setup action replaces the variable that points to it. Naming the session's bus in `DBUS_SESSION_BUS_ADDRESS` is enough. The daemon then keeps its cgroups, both pause tests pass, and no test code has to change.
+4. **The rootful daemon can be stopped.** Nothing in the suite needs it. Stopping it removes the silent fallback that hid the fault for two years.
+5. **The recommended job is stable.** Ten runs on `main` as it is, across Go 1.26 and 1.27, were all green. Each ran 955 tests and skipped 9; no test failed and none had to be retried.
+6. **One flaky failure belongs to rootless Docker, not to the PR.** A published port sometimes fails with "address already in use". It cost six retries in two of the three cgroup-less jobs. The suite's retries absorbed all six. The eleven jobs with the recommended daemon had none; five of those ran with the remedy and six without. The cause and a tested remedy are under "Related findings"; I do not recommend adding the remedy yet.
+7. **The runner changed under the job.** `ubuntu-latest` is now Ubuntu 26.04 with Docker 29.10.2. October's run was on Ubuntu 24.04 with Docker 29.9.2. What passed in October still passes.
+8. **Next:** with your go-ahead, I change the PR's branch as set out under "The job I recommend" and let the real pipeline run. That is Step 5.
 
 ## Terms
 
 - **Rootful daemon:** the Docker daemon that GitHub's runners come with. It runs as root and listens on `/var/run/docker.sock`.
 - **Rootless daemon:** a second Docker daemon that runs as the unprivileged `runner` user. The job starts it with `docker/setup-docker-action`, and it listens on `~/setup-docker-action/run-<id>/docker.sock`.
-- **Core suite:** `make test-unit` in the repository root. It had 811 tests when the PR was tested; `main` has more now.
+- **Core suite:** `make test-unit` in the repository root. It had 811 tests when the PR was tested and has 955 on today's `main`.
 - **Docker CLI context:** a setting in `~/.docker/config.json` that tells the `docker` command which daemon to talk to. Only the `docker` command reads it.
+- **cgroups:** the kernel feature Docker uses to limit and freeze a container's processes. Pausing a container and memory limits both need it.
+- **systemd user session:** the systemd instance that runs for one user. A rootless daemon asks it to create a cgroup for each container, through a socket called the session bus, at `/run/user/<uid>/bus`.
 
 ## State before the PR
 
@@ -51,7 +54,12 @@ What follows from that:
 
 **How it got this way.** Commit [`06249a83`](https://github.com/testcontainers/testcontainers-go/commit/06249a8362c92dfbca392498d53938ea4629eebd) (10 December 2024) replaced `ScribeMD/rootless-docker` with the official action. The old action stopped the rootful daemon, and the workflow then deleted `/var/run/docker.sock`, so the rootless daemon was the only one Testcontainers could find. The new action leaves the rootful daemon running, and the commit dropped the deletion step.
 
-**How sure this is.** Each of the four points is confirmed in source. I have not seen a log of the unfixed job: this fork has never run it, and I cannot read the upstream project's logs. There is indirect confirmation. The PR's first commit only added `DOCKER_HOST`, and 191 tests failed because the rootless daemon could not start a single container. A job that had really been using that daemon could not have been green. Step 2 of the plan observes the unfixed job directly.
+**Observed on 23 December.** The job [`before-pr`](https://github.com/500B/testcontainers-go/actions/runs/51275615744/job/158390632925) ran the unfixed setup on today's `main`:
+
+- All 14 test programs resolved `/var/run/docker.sock`.
+- The rootful daemon created 440 containers during the tests. The rootless daemon created none.
+- 955 tests ran, 7 were skipped, none failed. The job was green.
+- The `docker` command, which follows the CLI context, was talking to the rootless daemon all along, and that daemon could not start a container: `docker run` exited with 125. `scripts/check_environment.sh` then passed against it.
 
 ## State after the PR
 
@@ -62,9 +70,9 @@ What follows from that:
 | New step "Verify the tests use rootless Docker" | `ci-test-go.yml:77` | Before checkout, the job fails if `DOCKER_HOST` is empty or the daemon there does not report `name=rootless`. |
 | Skip in `TestGenericContainer_pause_start_withReuse` | `reuse_test.go:50` | The test skips when the cgroup driver is `none`, because such a daemon cannot pause a container. |
 
-**Why the second change is there.** With `DOCKER_HOST` alone, no container could start. The daemon picked the systemd cgroup driver. runc could not reach a systemd session belonging to the `runner` user, asked the system-wide systemd instead, and was refused with "Interactive authentication required". That message appears 555 times in the first commit's [job log](https://github.com/500B/testcontainers-go/actions/runs/39825543360/job/119990100276).
+**Why the second change is there.** With `DOCKER_HOST` alone, no container could start. The daemon picked the systemd cgroup driver. runc could not find a systemd session belonging to the `runner` user, asked the system-wide systemd instead, and was refused. In October the refusal read "Interactive authentication required", 555 times in the first commit's [job log](https://github.com/500B/testcontainers-go/actions/runs/39825543360/job/119990100276). On today's runner it reads "Access denied as the requested operation requires interactive authentication". The job [`host-only`](https://github.com/500B/testcontainers-go/actions/runs/51275615744/job/158390633084) confirmed on 23 December that it still happens.
 
-**Measured result.** CI run [39835174140](https://github.com/500B/testcontainers-go/actions/runs/39835174140) on the PR head, 22 October 2026, with `main` at `7c8ce26` and Docker 29.9.2 on the `ubuntu-24.04` runner image:
+**Measured in October.** CI run [39835174140](https://github.com/500B/testcontainers-go/actions/runs/39835174140) on the PR head, 22 October 2026, with `main` at `7c8ce26` and Docker 29.9.2 on the `ubuntu-24.04` runner image:
 
 | | Rootless job, Go 1.26 | Rootless job, Go 1.27 | Ordinary core job, Go 1.26 |
 |---|---|---|---|
@@ -77,12 +85,26 @@ Testcontainers prints the daemon it resolved once per test program; that is what
 
 The three extra skips in the rootless jobs are `TestContainerCapAdd` and `TestDockerContainerResources` (both say "requires a rootful runtime") and `TestGenericContainer_pause_start_withReuse` (the PR's new skip). The lists are identical for both Go versions. The pause test still passes in the ordinary, reaper-off, Podman and Testcontainers Cloud jobs.
 
+**Measured on 23 December.** The same setup on today's runner, which is Ubuntu 26.04 with Docker 29.10.2:
+
+| | PR alone, on its October base ([`pr-old-base`](https://github.com/500B/testcontainers-go/actions/runs/51275615744/job/158390633135)) | PR merged with today's `main` ([`pr-head`](https://github.com/500B/testcontainers-go/actions/runs/51275615744/job/158390633197)) |
+|---|---|---|
+| Tests | 811 | 955 |
+| Skipped | 10, the same ten as in October | 10, the same ten |
+| Failed | None in the end. 3 tests failed once and passed when retried. | 1: `Test_LookupReaperKeepsPausedContainer` failed on all 6 attempts. |
+| Daemon the tests resolved | rootless socket, every time | rootless socket, every time |
+| Containers created, rootless / rootful daemon | 418 / 0 | 439 / 0 |
+| Job | green | red |
+
+- **The failing test** is `Test_LookupReaperKeepsPausedContainer` (`reaper_test.go:502`). It came with commit `f31e98d4` on 9 November, "fix(reaper): recover from stopped, orphaned and unready reapers". It pauses a container at line 514, and the daemon answers "cannot pause container: OCI runtime pause failed: freezer not supported". The PR's skip covers only the older pause test in `reuse_test.go`.
+- **The three retried tests** all failed the same way, with "address already in use" on a published port. That is a separate matter: see "Published ports collide" under "Related findings".
+
 **What the PR leaves as it is:**
 
 - The rootful daemon keeps running, so the silent fallback is still available.
-- Containers run without cgroups. A rootless Docker installed the usual way on a systemd machine has them, so the job tests a less common setup.
+- Containers run without cgroups. They cannot be paused, and a memory limit is ignored: a container started with `--memory 64m` reports no limit. A rootless Docker installed the usual way on a systemd machine has cgroups, so the job tests a less common setup, and every test that needs cgroups has to carry its own skip.
 - The new step checks once, before the tests, using the environment and the `docker` command. It does not watch what the tests resolve later.
-- Testcontainers' own search for a rootless socket (item 6 above) is not exercised end to end. Before December 2024 it was.
+- Testcontainers' own search for a rootless socket (item 6 above) is not exercised by the job. The job [`discovery`](https://github.com/500B/testcontainers-go/actions/runs/51275615744/job/158390632946) showed that the search still works.
 
 ## The fundamental change needed
 
@@ -100,79 +122,99 @@ Parts 1 and 3 make the job test the right thing today. Part 2 is what stops the 
 
 ## Is the PR the best way to make that change?
 
-**Verdict: not quite, as far as can be told without a runner.** Part 1 is as good as it gets. Part 2 has a gap that two more lines would close. Part 3 works, but may not be the best choice; only a run on a GitHub runner can tell.
+**Verdict: no. One of its three parts should be replaced and one completed.** Part 1 is right as it is. Part 2 has a gap that one short step closes. Part 3 no longer passes on `main`, and a different setup gives a better daemon without touching test code.
 
-Merging the PR as it stands would still be a clear improvement on `main`, provided it passes on today's `main` with today's Docker (Step 2, `pr-head`). The open points decide whether it is the final shape.
+The PR found the fault and chose the right route to the rootless daemon. What follows could not be seen from its own CI run in October; it took the runs of 23 December to show it.
 
-### Part 1, the route: best available
+### Part 1, the route: keep it
 
 The PR adds `set-host: true`, one line. The alternatives are all worse:
 
 | Alternative | Why not |
 |---|---|
 | Pass the action's `sock` output as `DOCKER_HOST` on each step | Same effect, more lines. |
-| Delete the rootful socket and point `XDG_RUNTIME_DIR` at the action's directory, so the library finds the socket itself | Ties the job to the action's directory layout, and changes `XDG_RUNTIME_DIR` for every later step. |
+| Delete the rootful socket and point `XDG_RUNTIME_DIR` at the action's directory, so the library finds the socket itself | It works (job `discovery`), but it ties the job to the action's directory layout and changes `XDG_RUNTIME_DIR` for every later step. |
 | Teach the library to read CLI contexts | A product feature, not a CI fix. |
 
-### Part 2, no quiet way back: incomplete
+Confirmed on 23 December: in every job that set `DOCKER_HOST`, every test program resolved the rootless socket.
 
-The PR's verify step is one check at one moment. The library resolves its daemon again in every test program, 13 times in a core run. If the rootless daemon stops answering part-way through, the library moves on to `/var/run/docker.sock` and the job can still pass. That is unlikely on any one run, but it is the same kind of silent failure the PR exists to remove.
+### Part 2, no quiet way back: add one step
 
-There is a second way in. Several tests clear or replace `DOCKER_HOST` (`provider_test.go:133` and `:236`), and the first resolution in a test program is cached for the rest of it. No test resolves the daemon under a changed `DOCKER_HOST` today (13 of 13 resolved the rootless socket), but nothing prevents a future one from doing so.
+The PR's verify step is one check at one moment. The library resolves its daemon again in every test program, 14 times in a core run. If the rootless daemon stops answering part-way through, the library moves on to `/var/run/docker.sock` and the job can still pass. That is unlikely on any one run, but it is the same kind of silent failure the PR exists to remove.
+
+There is a second way in. Several tests clear or replace `DOCKER_HOST` (`provider_test.go:133` and `:236`), and the first resolution in a test program is cached for the rest of it. No test takes the fallback today: in the three jobs of 23 December that left the rootful daemon running, it created no containers. But nothing prevents a future test from doing so.
 
 **Recommended addition:** stop the rootful daemon and delete its socket straight after the setup step. A failed resolution then becomes an error instead of a detour. This is what the job did until December 2024. Keep the verify step as well, for its clear early message.
 
-**Risk:** some test may rely on `/var/run/docker.sock` existing. The suite has only run with it present since December 2024. Step 2 tests this.
+**Checked:** the suite does not need the rootful daemon. In `no-rootful` the only lasting failure was the pause test that Part 3 deals with. In Step 4 the rootful daemon was stopped in all ten runs, from before the tests until after them, and all ten were green.
 
-### Part 3, a working daemon: proven, possibly not the best
+### Part 3, a working daemon: replace the PR's choice
 
-The PR sets `native.cgroupdriver=cgroupfs`, which a rootless daemon turns into `none`. This is the standard way to run rootless Docker without systemd, and CI shows it works. It costs the pause test and needs the change in `reuse_test.go`. Nothing else in the suite needs cgroups: every other test passed without them.
+The PR sets `native.cgroupdriver=cgroupfs`, which a rootless daemon turns into `none`: containers run without cgroups. The alternative is to let the daemon use the `runner` user's systemd session, as a normal rootless install does. Both were run on 23 December, on the PR merged with today's `main`:
 
-**Alternative:** let the daemon reach the `runner` user's systemd session. That means enabling lingering for the user and passing `DBUS_SESSION_BUS_ADDRESS` to the setup step. The default systemd driver should then work, the pause test would run, and `reuse_test.go` would need no change.
+| | The PR: no cgroups ([`pr-head`](https://github.com/500B/testcontainers-go/actions/runs/51275615744/job/158390633197)) | The runner's systemd session ([`user-session`](https://github.com/500B/testcontainers-go/actions/runs/51275615744/job/158390633161)) |
+|---|---|---|
+| Setup in the workflow | `daemon-config`, 4 lines | One step that sets `DBUS_SESSION_BUS_ADDRESS` |
+| Containers start | Yes | Yes |
+| `docker pause` | Fails | Works |
+| A 64 MB memory limit | Ignored | Applied |
+| Core suite | 1 test fails on every attempt | 955 tests, 9 skipped, none failed, none retried |
+| Skipped beyond the ordinary job's 7 | 3, and the failing test would make 4 | 2, the tests that require a rootful daemon |
+| Changes to test code | `reuse_test.go`, and `reaper_test.go` would be next | None |
+| Like a normal rootless install | No | Yes |
 
-- Why it may work: runc looks at `DBUS_SESSION_BUS_ADDRESS` first, and the action passes the step's environment to the daemon.
-- Why it may not: the daemon is started outside the user's systemd session, so systemd has to move each container's process across that boundary.
+**Why the daemon could not find the session.** The session exists. On the runner, `loginctl` reports the `runner` user with `Linger=yes`, its systemd instance is `running`, and its bus is at `/run/user/1001/bus`. Programs normally find the bus through `XDG_RUNTIME_DIR`, which the runner sets to `/run/user/1001`. The setup action starts the daemon with `XDG_RUNTIME_DIR` pointing at its own directory instead, so that the daemon's socket is created there. runc looks for the bus in `DBUS_SESSION_BUS_ADDRESS` first and in `$XDG_RUNTIME_DIR/bus` second, finds neither, and falls back to the system-wide systemd, which refuses.
 
-**Recommendation:** adopt it only if Step 2 shows it is green, small and stable. Otherwise the PR's choice stands.
+**The fix.** Set `DBUS_SESSION_BUS_ADDRESS` before the setup step. The action passes its environment on to the daemon. Lingering does not have to be enabled, because it already is. The `user-session` job enabled it anyway, which changed nothing; Step 4 ran without that and worked the same.
+
+**Risk.** This relies on the runner image giving the `runner` user a systemd session. If a future image does not, the new step fails with a message that says so, and the PR's cgroup-less setting is the fallback to return to.
 
 ### The verify step and the test change
 
-- **Verify step.** The logic is right. I ran it against a stand-in `docker` command for all four cases (no `DOCKER_HOST`, rootless, rootful, unreachable) and it passed only for rootless. Two small flaws:
-  - For an unreachable daemon it says "not running in rootless mode".
-  - `docker info | grep -q` draws a new warning (SC2337) from actionlint 1.7.12 with shellcheck 0.12.0. It is harmless here, because the step does not run with `pipefail`. The PR description says there are no new findings.
+- **The PR's verify step.** It works. On a runner it rejected a missing `DOCKER_HOST` (jobs `before-pr` and `discovery`), a rootful daemon and an unreachable daemon (the two guard jobs of the first run). It has two small flaws:
+  - For an unreachable daemon it says "is not running in rootless mode".
+  - `docker info | grep -q` draws a warning (SC2337) from actionlint 1.7.12 with shellcheck 0.12.0. It is harmless here, because the step does not run with `pipefail`. The PR description says there are no new findings.
+- **The recommended verify step,** below, fixes both. On a runner it rejected an empty `DOCKER_HOST`, a rootful daemon and an unreachable daemon, each with the right message (the three guard jobs of the second run), and it accepted the rootless daemon in all ten jobs of Step 4. It draws no lint findings.
+- **The test change.** It is no longer needed. With cgroups the pause test runs and passes, so the skip never triggers. I recommend removing it, which leaves the PR changing CI configuration only.
 
-  The version in the sketch below fixes both and passes the same four cases.
-- **Test change.** It checks the capability the test needs, and changes nothing elsewhere: the pause test passes in the four other jobs. It is needed only while the daemon runs without cgroups.
+### Corrections to the PR's wording
 
-### Two corrections to the PR's wording
+- The description says "Validated locally, because this fork had no CI runs yet". The fork has had CI runs since. They are the stronger evidence and should be cited.
+- The description and the YAML comment say GitHub's runners have no systemd user session. Today's runner has one. The daemon could not find it, for the reason given under Part 3.
+- The description presents the cgroup-less daemon as the fix. It becomes the fallback.
 
-- The description says "Validated locally, because this fork had no CI runs yet". It has had two since. They are the stronger evidence and should be cited.
-- The description and the YAML comment say the runners have no systemd user session. That was not observed; the author's sandbox had no systemd at all. The session may exist and only be out of the daemon's reach. Step 2 prints the facts.
+### The job I recommend
 
-### The job I expect to recommend
-
-A sketch, not applied anywhere. It assumes Step 2 confirms that stopping the rootful daemon breaks nothing and that the systemd-session alternative does not win.
+These four steps replace the PR's two. They are the steps Step 4 ran. Only the `if:` lines are added, and the `id` and `continue-on-error` that the measurements needed are left out.
 
 ```yaml
+      # Rootless Docker asks the user's systemd session to create a cgroup for
+      # each container. The setup action replaces XDG_RUNTIME_DIR, which is how
+      # that session is normally found, so name the session's bus explicitly.
+      - name: Let rootless Docker reach the runner's systemd session
+        if: ${{ inputs.rootless-docker }}
+        run: |
+          bus="/run/user/$(id -u)/bus"
+          if [ ! -S "${bus}" ]; then
+            echo "::error::No systemd user session for $(id -un): ${bus} is missing"
+            exit 1
+          fi
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=${bus}" >> "${GITHUB_ENV}"
+
       - name: Setup rootless Docker
         if: ${{ inputs.rootless-docker }}
         uses: docker/setup-docker-action@2bf61fb9464cc67f0cbdeabed6aa0380accd1c70 # v5.5.0
         with:
           rootless: true
-          set-host: true        # from the PR
-          daemon-config: |      # from the PR
-            {
-              "exec-opts": ["native.cgroupdriver=cgroupfs"]
-            }
+          set-host: true
 
-      # New: leave Testcontainers nothing to fall back to.
+      # Leave Testcontainers nothing to fall back to.
       - name: Stop rootful Docker
         if: ${{ inputs.rootless-docker }}
         run: |
           sudo systemctl stop docker.socket docker.service
           sudo rm -f /var/run/docker.sock
 
-      # From the PR, without the pipe.
       - name: Verify the tests use rootless Docker
         if: ${{ inputs.rootless-docker }}
         run: |
@@ -191,123 +233,182 @@ A sketch, not applied anywhere. It assumes Step 2 confirms that stopping the roo
           echo "Testcontainers will use rootless Docker at ${DOCKER_HOST}"
 ```
 
+Compared with the PR's branch:
+
+| In the PR | Recommendation |
+|---|---|
+| `set-host: true` | Keep. |
+| `daemon-config` with `native.cgroupdriver=cgroupfs`, and its comment | Remove. Add the step "Let rootless Docker reach the runner's systemd session" before the setup step. |
+| Nothing stops the rootful daemon | Add the step "Stop rootful Docker". |
+| Verify step with `docker info \| grep -q` | Replace its body with the version above. |
+| Skip in `reuse_test.go` | Remove. |
+| Description | Rewrite to match, citing the CI runs. |
+
 ## Validation plan
 
 ### Step 1: review the code and the existing CI logs (done)
 
 The results are in "What is checked and what is not" below.
 
-### Step 2: one run of the temporary workflow (started 23 December)
+### Step 2: one run comparing seven setups (done, 23 December)
 
-The workflow in the appendix runs nine jobs in parallel. Seven set the job up in different ways and run the tests; two check that the verify step rejects a wrong daemon.
+[Run 51275615744](https://github.com/500B/testcontainers-go/actions/runs/51275615744) of the temporary workflow, first version. Nine jobs ran in parallel on `ubuntu-latest`. Seven set the job up in different ways and ran the tests; two checked that the PR's verify step rejects a wrong daemon.
 
-| Name | Code under test | How the setup differs from the PR | Full suite | Question | Expected |
-|---|---|---|---|---|---|
-| `before-pr` | `main` (`21ca734`) | No `set-host`, no `daemon-config` | Yes | Does the unfixed job really test the rootful daemon? | Tests resolve `/var/run/docker.sock`. Every container is created on the rootful daemon. The PR's verify step fails. |
-| `pr-old-base` | PR head alone, on the base it was tested on in October | Nothing | Yes | Does what passed in October still pass with today's Docker and runner image? | Green, with October's totals: 811 tests, 10 skipped. |
-| `pr-head` | PR head merged with `main`, which is what the PR's own pipeline tests now | Nothing | Yes | Does the PR pass on today's `main`? | Green and no container on the rootful daemon, but unknown for the tests added in the 98 newer commits. |
-| `host-only` | PR head merged with `main` | No `daemon-config` | No | Is the cgroup setting still needed with today's Docker and runner image? | Containers fail to start. |
-| `no-rootful` | PR head merged with `main` | Rootful daemon stopped, socket deleted | Yes | Does anything need the rootful daemon? | Same as `pr-head`. |
-| `user-session` | PR head merged with `main` | No `daemon-config`; lingering and `DBUS_SESSION_BUS_ADDRESS` instead | Yes, if containers start | Can the rootless daemon keep its cgroups? | Unknown. This is the experiment. |
-| `discovery` | PR head merged with `main` | No `set-host`; rootful daemon stopped; `XDG_RUNTIME_DIR` points at the action's directory | No | Does the library still find a rootless daemon by itself? | Tests resolve the rootless socket and containers start. |
-| guard: rootful | none | `DOCKER_HOST` points at `/var/run/docker.sock` | No | Does the verify step reject a rootful daemon? | The step fails. |
-| guard: dead socket | none | `DOCKER_HOST` points at a socket that does not exist | No | Does it reject an unreachable daemon? | The step fails. |
+| Name | Code under test | How the setup differs from the PR | Question | Result |
+|---|---|---|---|---|
+| [`before-pr`](https://github.com/500B/testcontainers-go/actions/runs/51275615744/job/158390632925) | `main` (`21ca734`) | No `set-host`, no `daemon-config` | Does the unfixed job really test the rootful daemon? | **Yes, as predicted.** 14 of 14 test programs resolved `/var/run/docker.sock`. 440 containers on the rootful daemon, none on the rootless one. 955 tests, 7 skipped, none failed. The PR's verify step failed, as it should. |
+| [`pr-old-base`](https://github.com/500B/testcontainers-go/actions/runs/51275615744/job/158390633135) | PR head alone, on its October base | Nothing | Does what passed in October still pass on today's runner? | **Green.** 811 tests, 10 skipped, as in October. 3 tests failed once on a port collision and passed when retried. |
+| [`pr-head`](https://github.com/500B/testcontainers-go/actions/runs/51275615744/job/158390633197) | PR head merged with `main` | Nothing | Does the PR pass on today's `main`? | **Red.** `Test_LookupReaperKeepsPausedContainer` fails on all 6 attempts, because the daemon cannot pause. Nothing else failed. No container on the rootful daemon. |
+| [`host-only`](https://github.com/500B/testcontainers-go/actions/runs/51275615744/job/158390633084) | PR head merged with `main` | No `daemon-config` | Is some extra setting still needed? | **Yes, as predicted.** No container starts: `docker run` exits with 125. |
+| [`no-rootful`](https://github.com/500B/testcontainers-go/actions/runs/51275615744/job/158390633352) | PR head merged with `main` | Rootful daemon stopped, socket deleted | Does anything need the rootful daemon? | **Red, for the same reason as `pr-head`.** The same pause test fails on all 6 attempts. Four other tests failed once and passed when retried: three on a port collision, and `TestExposeHostPorts` on a timeout. No failure points at the missing rootful daemon. |
+| [`user-session`](https://github.com/500B/testcontainers-go/actions/runs/51275615744/job/158390633161) | PR head merged with `main` | No `daemon-config`; `DBUS_SESSION_BUS_ADDRESS` set instead, after `loginctl enable-linger` | Can the rootless daemon keep its cgroups? | **Yes. Green.** 955 tests, 9 skipped, none failed, none retried. Both pause tests pass. The cgroup driver is `systemd` and a memory limit is applied. No container on the rootful daemon. |
+| [`discovery`](https://github.com/500B/testcontainers-go/actions/runs/51275615744/job/158390632946) | PR head merged with `main` | No `set-host`; rootful daemon stopped; `XDG_RUNTIME_DIR` points at the action's directory | Does the library still find a rootless daemon by itself? | **Yes, as predicted.** The tests resolved the rootless socket and containers started. |
+| [guard: rootful](https://github.com/500B/testcontainers-go/actions/runs/51275615744/job/158390632500) | none | `DOCKER_HOST` points at `/var/run/docker.sock` | Does the verify step reject a rootful daemon? | **Yes.** |
+| [guard: dead socket](https://github.com/500B/testcontainers-go/actions/runs/51275615744/job/158390633092) | none | `DOCKER_HOST` points at a socket that does not exist | Does it reject an unreachable daemon? | **Yes,** with the misleading message "is not running in rootless mode". |
 
-Each of the seven also:
+How the numbers were obtained. Each of the seven jobs:
 
-- prints the runner's facts: whether `runner` has a systemd session, where its session bus is, and which cgroup controllers it has
-- records both daemons' container events while the tests run, so "which daemon did the work" is counted, not inferred
-- runs four telltale tests first and compares the outcome with the "Expected" column, failing the job on a mismatch. The full suite still runs after a mismatch, as long as containers start
-- asks the daemon for a container with a 64 MB memory limit and prints the limit the container actually got
-- writes the totals and the list of skipped and failed tests to the job summary
+- recorded both daemons' container events while the tests ran, so "which daemon did the work" is counted, not inferred
+- ran four telltale tests first and compared the outcome with a prediction written into the workflow. All seven matched
+- asked the daemon for a container with a 64 MB memory limit and printed the limit the container actually got
+- printed the runner's facts, below
 
-**How to run it.** The appendix file is on the branch `claude/sharp-gauss-cmza6d` as `.github/workflows/tmp-validate-rootless.yml`. It runs only on that branch, and only when a push changes that file. Every job checks out the commit it tests, so neither `main` nor the PR branch is touched.
+**The runner on 23 December.**
 
-**Cost.** About 20 minutes, set by the slowest job. The repository is public, so the runner time is free.
+- `ubuntu-latest` is now the `ubuntu-26.04` image (version 20261214.36.1, kernel 7.0.0). In October it was `ubuntu-24.04`.
+- The rootful daemon that comes with the image is Docker 29.4.2. The action installed Docker 29.10.2 for the rootless daemon; in October it was 29.9.2.
+- The `runner` user (uid 1001) has a systemd session: `Linger=yes`, the user's systemd instance is `running`, and its bus is at `/run/user/1001/bus`.
+- `XDG_RUNTIME_DIR` is `/run/user/1001`. `DBUS_SESSION_BUS_ADDRESS` is not set.
+- The session may manage the `cpu`, `memory` and `pids` controllers.
 
-**Why not locally.** This sandbox has no systemd and cannot start a rootless daemon the way a runner does.
+### Step 3: decide the final shape (done)
 
-### Step 3: decide the final shape
+| If | Then | What happened |
+|---|---|---|
+| `before-pr` resolves the rootless socket | Stop. The premise no longer holds on today's runners and has to be re-examined first. | It resolved the rootful socket. The premise holds. |
+| `pr-old-base` is red | Today's Docker or runner image broke what passed in October. The PR needs a repair before anything else. | Green. |
+| `pr-old-base` is green and `pr-head` is red | The failures come from the 98 newer commits on `main`, not from the PR. Fix or skip each one. | This is what happened, with one test. It needs cgroups. The `user-session` row gives the daemon cgroups, so the test needs no skip. |
+| `host-only` starts containers | The cgroup setting and the test skip are no longer needed. Drop both. | It does not start containers. Something is needed; the `user-session` row says what. |
+| `no-rootful` is green | Add the "Stop rootful Docker" step. | Red, but only because of the pause test. Step 4 repeated it with cgroups: green, so the step is added. |
+| `no-rootful` is red | Keep the rootful daemon, list what depends on it, and rely on the verify step. | Nothing depends on it. |
+| `user-session` starts containers, passes the pause test and the full suite, and needs no more setup than the step in the appendix | Prefer it: remove `daemon-config` and the `reuse_test.go` change. Otherwise keep the PR's choice. | All of it holds, and it needs less than planned, because lingering is already enabled. **Adopted.** |
+| `discovery` does not resolve the rootless socket | Record it as a library problem, separate from this PR. | It resolved it. |
+| A guard job is red (the verify step let a wrong daemon through) | Fix the verify step. | Both green. The step is replaced anyway, for its message and the lint warning. |
 
-| If | Then |
-|---|---|
-| `before-pr` resolves the rootless socket | Stop. The premise no longer holds on today's runners and has to be re-examined first. |
-| `pr-old-base` is red | Today's Docker or runner image broke what passed in October. The PR needs a repair before anything else. The failing tests say which. |
-| `pr-old-base` is green and `pr-head` is red | The failures come from the 98 newer commits on `main`, not from the PR. They are tests that have never run on a rootless daemon: fix or skip each one, in this PR or a separate one. |
-| `host-only` starts containers | The cgroup setting and the test skip are no longer needed. Drop both. |
-| `no-rootful` is green | Add the "Stop rootful Docker" step. |
-| `no-rootful` is red | Keep the rootful daemon, list what depends on it, and rely on the verify step. |
-| `user-session` starts containers, passes the pause test and the full suite, and needs no more setup than the step in the appendix | Prefer it: remove `daemon-config` and the `reuse_test.go` change. Otherwise keep the PR's choice. |
-| `discovery` does not resolve the rootless socket | Record it as a library problem, separate from this PR. The PR does not depend on it. |
-| A guard job is red (the verify step let a wrong daemon through) | Fix the verify step. |
+### Step 4: check it is stable (done, 23 December)
 
-### Step 4: check it is stable
+[Run 51280611414](https://github.com/500B/testcontainers-go/actions/runs/51280611414) of the temporary workflow, second version. It ran the four steps under "The job I recommend" on `main` at `21ca734`, with no change to test code, ten times:
 
-Run the chosen configuration five times. In the appendix file, keep only that entry under `include` and add `attempt: [1, 2, 3, 4, 5]` beside `include`.
+- five times as they are (`final`)
+- five times with the host's port range raised as well (`final-ports`; see "Published ports collide" under "Related findings")
 
-Pass: five of five green, and no test needs a retry in more than one run. The suite retries a failed test up to five times, so a flaky test hides unless retries are counted.
+Attempts 1, 3 and 5 used Go 1.26 and attempts 2 and 4 used Go 1.27, because the real job runs on both.
+
+| Job | Go | Tests | Skipped | Failed | Retried | Containers on the rootless daemon | Suite time |
+|---|---|---|---|---|---|---|---|
+| [`final` 1](https://github.com/500B/testcontainers-go/actions/runs/51280611414/job/158407086211) | 1.26 | 955 | 9 | 0 | 0 | 435 | 15m32s |
+| [`final` 2](https://github.com/500B/testcontainers-go/actions/runs/51280611414/job/158407086250) | 1.27 | 955 | 9 | 0 | 0 | 435 | 15m09s |
+| [`final` 3](https://github.com/500B/testcontainers-go/actions/runs/51280611414/job/158407086160) | 1.26 | 955 | 9 | 0 | 0 | 435 | 13m54s |
+| [`final` 4](https://github.com/500B/testcontainers-go/actions/runs/51280611414/job/158407086433) | 1.27 | 955 | 9 | 0 | 0 | 435 | 14m18s |
+| [`final` 5](https://github.com/500B/testcontainers-go/actions/runs/51280611414/job/158407086332) | 1.26 | 955 | 9 | 0 | 0 | 435 | 13m55s |
+| [`final-ports` 1](https://github.com/500B/testcontainers-go/actions/runs/51280611414/job/158407086405) | 1.26 | 955 | 9 | 0 | 0 | 439 | 17m03s |
+| [`final-ports` 2](https://github.com/500B/testcontainers-go/actions/runs/51280611414/job/158407086220) | 1.27 | 955 | 9 | 0 | 0 | 435 | 15m29s |
+| [`final-ports` 3](https://github.com/500B/testcontainers-go/actions/runs/51280611414/job/158407086459) | 1.26 | 955 | 9 | 0 | 0 | 436 | 14m27s |
+| [`final-ports` 4](https://github.com/500B/testcontainers-go/actions/runs/51280611414/job/158407086157) | 1.27 | 955 | 9 | 0 | 0 | 436 | 15m27s |
+| [`final-ports` 5](https://github.com/500B/testcontainers-go/actions/runs/51280611414/job/158407086541) | 1.26 | 955 | 9 | 0 | 0 | 435 | 13m55s |
+
+In every one of the ten:
+
+- all 14 test programs resolved the rootless socket
+- the skipped tests were the ordinary job's seven plus `TestContainerCapAdd` and `TestDockerContainerResources`
+- `TestGenericContainer_pause_start_withReuse` and `Test_LookupReaperKeepsPausedContainer` passed
+- the daemon's cgroup driver was `systemd`, `docker pause` worked, and a 64 MB memory limit was applied
+- the rootful daemon did not answer, before the tests or after them
+- the verify step and `scripts/check_environment.sh` passed
+
+Three more jobs pointed the recommended verify step at a wrong setup. It failed each time, with the right message:
+
+| Job | `DOCKER_HOST` | Message |
+|---|---|---|
+| [guard: empty](https://github.com/500B/testcontainers-go/actions/runs/51280611414/job/158407086077) | empty | "DOCKER_HOST is not set: the tests would not run against rootless Docker" |
+| [guard: rootful](https://github.com/500B/testcontainers-go/actions/runs/51280611414/job/158407086262) | `/var/run/docker.sock` | "The Docker daemon at unix:///var/run/docker.sock is not running in rootless mode" |
+| [guard: dead socket](https://github.com/500B/testcontainers-go/actions/runs/51280611414/job/158407085794) | a socket that does not exist | "Cannot reach the Docker daemon at unix:///tmp/no-such-docker.sock" |
+
+**Pass criterion:** five of five green, and no test needs a retry in more than one run. **Met:** ten of ten green, and no test was retried at all.
+
+**Not covered:** the real pipeline. The temporary workflow copies the real job's test steps but not its other steps, and it does not run the other jobs. Step 5 does.
 
 ### Step 5: update the PR (needs your go-ahead)
 
 The PR branch `claude/sharp-ride-h2ay78` belongs to another session, so I have not touched it.
 
-1. Merge `main` into the PR branch, which is now 98 commits behind it.
-2. Apply the changes agreed in Step 3, and correct the comment and the description.
-3. The push starts the real pipeline. Check it against the acceptance checklist.
+1. Merge `main` into the PR branch, which is 98 commits behind it.
+2. In `.github/workflows/ci-test-go.yml`, replace the PR's two steps with the four under "The job I recommend".
+3. Take the skip out of `reuse_test.go`, so the file is as on `main`.
+4. Rewrite the PR description to match, citing the CI runs.
+5. The push starts the real pipeline. Check it against the acceptance checklist.
 
-### Step 6: clean up
+### Step 6: clean up (done)
 
-Delete the temporary workflow from `claude/sharp-gauss-cmza6d`.
+The temporary workflow is deleted from `claude/sharp-gauss-cmza6d` by the commit that adds these results. Both versions stay in the branch's history: the first at `f239b37d`, the second at `6e64ff78`. The second is reproduced in the appendix.
 
 ## Acceptance checklist
 
-The PR is validated when all of these hold on its final head:
+The PR is validated when all of these hold on its final head. The temporary workflow has shown the ones marked "shown in Step 4" ahead of time; the real pipeline has to confirm them.
 
 - [ ] Both "Test with Rootless Docker" jobs (Go 1.26.x and 1.27.x) are green in the real pipeline.
-- [ ] Every "Resolved Docker Host" line in those jobs shows the rootless socket. None shows `/var/run/docker.sock`.
-- [ ] Their skipped tests are the ordinary core job's skipped tests plus `TestContainerCapAdd` and `TestDockerContainerResources`, plus `TestGenericContainer_pause_start_withReuse` if the daemon runs without cgroups. Nothing else.
-- [ ] Either the rootful daemon is stopped in the job, or its event log shows that no container was created during the tests.
-- [ ] The ordinary core, reaper-off, Podman and Testcontainers Cloud jobs have the same totals and skips as before the change.
-- [ ] The verify step fails for each of: no `DOCKER_HOST`, a rootful daemon, an unreachable daemon.
-- [ ] Five consecutive runs of the final configuration are green.
-- [ ] The workflow file adds no actionlint findings.
+- [ ] Every "Resolved Docker Host" line in those jobs shows the rootless socket. None shows `/var/run/docker.sock`. (Shown in Step 4.)
+- [ ] Their skipped tests are the ordinary core job's skipped tests plus `TestContainerCapAdd` and `TestDockerContainerResources`. Nothing else. (Shown in Step 4.)
+- [ ] `TestGenericContainer_pause_start_withReuse` and `Test_LookupReaperKeepsPausedContainer` pass in those jobs. (Shown in Step 4.)
+- [ ] The rootful daemon is stopped in those jobs. (Shown in Step 4.)
+- [ ] The ordinary core, reaper-off, Podman and Testcontainers Cloud jobs have the same totals and skips as on `main`.
+- [ ] The verify step fails for each of: no `DOCKER_HOST`, a rootful daemon, an unreachable daemon. (Shown in Step 4.)
+- [ ] Five consecutive runs of the final configuration are green. (Shown in Step 4.)
+- [ ] The workflow file adds no actionlint findings. (The four steps draw none in the temporary workflow.)
 
 ## What is checked and what is not
 
-| Claim | Status | Source, or where the plan checks it |
+| Claim | Status | Source |
 |---|---|---|
 | The action only switches the CLI context unless `set-host: true` | Checked | `docker/setup-docker-action` at `2bf61fb`: `action.yml:26-28`, `src/main.ts:83-85` |
 | Testcontainers ignores CLI contexts and falls through silently | Checked | `internal/core/docker_host.go:142-175` |
 | The regression came in with `06249a83` | Checked | The commit's diff |
-| The unfixed job runs the suite on the rootful daemon | Inferred, not observed | The three rows above; Step 2, `before-pr` |
-| With `DOCKER_HOST` alone, no container starts | Checked on CI, 22 October | [Job 119990100276](https://github.com/500B/testcontainers-go/actions/runs/39825543360/job/119990100276): 191 of 802 tests failed |
-| The cause is that runc cannot reach the user's systemd session | Checked in source; the runner's state not observed | runc `v1.5.2`, `rootless_linux.go`; Step 2, runner facts |
-| `cgroupfs` becomes `none` on a rootless daemon | Checked | moby `docker-v29.9.2`, `daemon/daemon_unix.go:563-588`; the job log reports `Cgroup Driver: none` |
-| At the PR head both rootless jobs pass on the rootless daemon | Checked on CI, 22 October, Docker 29.9.2 | Jobs [120024113758](https://github.com/500B/testcontainers-go/actions/runs/39835174140/job/120024113758) and [120024113647](https://github.com/500B/testcontainers-go/actions/runs/39835174140/job/120024113647) |
-| The rootless jobs skip exactly three more tests than the ordinary job | Checked | Same run, compared with [job 120024116599](https://github.com/500B/testcontainers-go/actions/runs/39835174140/job/120024116599) |
-| The other test jobs are unaffected | Checked | Same run: ordinary, reaper-off, Podman and Testcontainers Cloud jobs |
-| The verify step rejects a missing `DOCKER_HOST`, a rootful daemon and an unreachable daemon | Checked locally against a stand-in `docker` command; not on a runner | Step 2, `before-pr` and the two guard jobs |
-| The PR merges cleanly with today's `main` and with the two sibling branches | Checked | Trial merges, no conflicts |
-| The unfixed job, the resolution order and the tests named here are the same on today's `main` | Checked | `main` at `21ca734` |
-| What passed in October still passes with today's Docker and runner image | Not checked | Step 2, `pr-old-base` |
-| The PR passes on today's `main`, 98 commits newer | Not checked | Step 2, `pr-head` |
-| Stopping the rootful daemon breaks nothing | Not checked | Step 2, `no-rootful` |
-| The rootless daemon can keep cgroups on a runner | Not checked | Step 2, `user-session` |
-| The rootless job is not flaky | Not checked; only two runs exist | Step 4 |
+| The unfixed job runs the suite on the rootful daemon | Checked on a runner, 23 December | Step 2, `before-pr` |
+| With `DOCKER_HOST` alone, no container starts | Checked on runners, 22 October and 23 December | [Job 119990100276](https://github.com/500B/testcontainers-go/actions/runs/39825543360/job/119990100276): 191 of 802 tests failed. Step 2, `host-only` |
+| The cause is that runc cannot find the user's systemd session | Checked in source and on a runner | runc `v1.5.2`, `rootless_linux.go`. Step 2: `host-only` fails, and `user-session`, which differs only by the bus address, passes |
+| `cgroupfs` becomes `none` on a rootless daemon | Checked | moby `docker-v29.9.2`, `daemon/daemon_unix.go:563-588`; the job logs report `Cgroup Driver: none` |
+| At the PR head both rootless jobs passed on the rootless daemon in October | Checked on CI, 22 October, Docker 29.9.2 | Jobs [120024113758](https://github.com/500B/testcontainers-go/actions/runs/39835174140/job/120024113758) and [120024113647](https://github.com/500B/testcontainers-go/actions/runs/39835174140/job/120024113647) |
+| The other test jobs were unaffected by the PR | Checked on CI, 22 October | Same run: ordinary, reaper-off, Podman and Testcontainers Cloud jobs |
+| What passed in October still passes with today's Docker and runner image | Checked, 23 December | Step 2, `pr-old-base` |
+| The PR passes on today's `main` | Checked, 23 December: it does not | Step 2, `pr-head` |
+| A rootless daemon can keep its cgroups on a runner | Checked, 23 December | Step 2, `user-session`; Step 4 |
+| Stopping the rootful daemon breaks nothing | Checked, 23 December | Step 2, `no-rootful`; Step 4 |
+| Both verify steps reject a missing `DOCKER_HOST`, a rootful daemon and an unreachable daemon | Checked on a runner | Step 2 for the PR's version; Step 4's guard jobs for the recommended one |
+| The recommended job needs no change to test code | Checked, 23 December | Step 4 ran on `main` as it is |
+| The recommended job is not flaky | Checked, 23 December: 10 of 10 runs green, no test retried | Step 4 |
+| Why published ports sometimes collide | Partly checked: the mechanism is, its link to the six failures is inferred | "Published ports collide" below |
+| The recommended job passes in the real pipeline, next to the other jobs | Not checked | Step 5 |
+| The recommended job works on the `ubuntu-24.04` image | Not checked | `ubuntu-latest` no longer selects that image, and the job uses `ubuntu-latest` |
 
-The CI logs linked above are kept for 90 days by default, so they expire around 20 January 2027.
+The October logs linked above are kept for 90 days by default, so they expire around 20 January 2027. The December logs expire around 23 March 2027.
 
 ## Related findings outside this PR
 
-- **Three host-network tests never run in CI.** `TestContainerWithHostNetworkOptions`, `TestContainerWithHostNetwork` (`docker_test.go:57`, `:120`) and `TestContainerWithNetworkModeAndNetworkTogether` (`network/network_test.go:446`) skip whenever `XDG_RUNTIME_DIR` is set. GitHub's runners set it, so the tests are skipped in every job, rootful ones included.
-- **The nightly "latest Docker" workflow has the same fault.** `.github/workflows/docker-projects-latest.yml:38-40` uses the action without `set-host`. The branch `claude/adoring-bohr-u0c6tp` fixes it and has a stricter verify step than this PR. The two should end up with the same one.
+- **Published ports collide with the host's own connections under rootless Docker.** Six test failures on 23 December read "error while calling RootlessKit PortManager.AddPort(): listen tcp4 0.0.0.0:<port>: bind: address already in use". Three were in `pr-old-base` and three in `no-rootful`. All six passed when retried.
+  - **Mechanism.** Docker publishes host ports in sequence from the bottom of the kernel's range for outgoing connections, 32768 upwards (moby `docker-v29.9.2`, `daemon/libnetwork/portallocator/portallocator.go`; every Step 4 job published 32768 first). The host's own outgoing connections take their local ports from the same range. A port that an outgoing connection holds, or held in the last minute, cannot be listened on; I confirmed that locally on Linux 6.18. A rootful daemon notices and quietly tries the next port (`portallocator/osallocator_linux.go:49-76`). A rootless daemon makes that check inside its own network namespace, where the host's connections are invisible, and then hands the port to RootlessKit, whose failure is final (`portmappers/nat/mapper_linux.go:160-185`).
+  - **Seen on the runner.** Step 4 recorded the host's sockets on Docker's port range once a second. In each of the five `final` jobs the range held outgoing connections to between five and ten remote servers, mostly at Cloudflare and AWS addresses. In the five `final-ports` jobs, which raise the host's range with `sudo sysctl -w net.ipv4.ip_local_port_range="40000 60999"` after the daemon has started, the range held no such connection apart from one that was already open before the change, and Docker still published from 32768.
+  - **Not established.** No collision happened while the recorder was running, so the link between this mechanism and the six failures is an inference. It fits: all six ports are even, and the kernel gives outgoing connections even ports. I also cannot say why all six fell in cgroup-less jobs and none in the six systemd-session jobs that ran without the remedy. It may be chance.
+  - **Recommendation.** Leave the remedy out of the PR for now. The recommended job showed no collision in the six runs without the remedy, the suite retries failed tests anyway, and the remedy depends on the order of two steps. Add it if "address already in use" starts to appear in the job's retries.
+- **"Enforce conventions" does not start in this fork.** On both pushes of 23 December the workflow ended with `startup_failure` on pull request 2 (runs [51275618836](https://github.com/500B/testcontainers-go/actions/runs/51275618836) and [51280615247](https://github.com/500B/testcontainers-go/actions/runs/51280615247)). It last ran in October, successfully. Since then `main` has moved it to a newer commit of `amannn/action-semantic-pull-request`. I cannot read the failure reason or the fork's Actions settings from here, so the cause is open. The workflow will run on PR 1 too when that branch is updated.
+- **Three host-network tests never run in CI.** `TestContainerWithHostNetworkOptions`, `TestContainerWithHostNetwork` (`docker_test.go:57`, `:120`) and `TestContainerWithNetworkModeAndNetworkTogether` (`network/network_test.go:446`) skip whenever `XDG_RUNTIME_DIR` is set. GitHub's runners set it, so the tests are skipped in every job, rootful ones included. All of the 23 December jobs show these three skips.
+- **The nightly "latest Docker" workflow has the same fault.** `.github/workflows/docker-projects-latest.yml:38-40` uses the action without `set-host`. The branch `claude/adoring-bohr-u0c6tp` fixes it. That branch and this PR should end up with the same setup steps.
 - **The Testcontainers Cloud job falls back to local Docker.** Its token is not passed to the reusable workflow. The branch `claude/jolly-lovelace-aot08s` fixes it.
 - **The documentation names the wrong path.** `docs/features/configuration.md:90` says `${XDG_RUNTIME_DIR}/.docker/run/docker.sock`. The code checks `${XDG_RUNTIME_DIR}/docker.sock` (`internal/core/docker_rootless.go:103`).
 - **The upstream project has the same unfixed job.** The fork's `main` (`21ca734`) matched upstream's on 21 December. Upstream has added three commits since (`ff4ca94`, 22 December). None of them touches this job, the core library or the core tests. The fix is worth sending upstream once it is settled here.
 
 ## Appendix: the temporary workflow
 
-This is the second version, written for Step 4 after the Step 2 run. The first version, which Step 2 describes, is in the branch's history at commit `f239b37d`.
+This is the second version, the one Step 4 ran. It is no longer on the branch (Step 6). The first version, which Step 2 ran, is at commit `f239b37d`.
 
 Linted with actionlint 1.7.12 and shellcheck 0.12.0: no findings.
 
