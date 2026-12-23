@@ -142,7 +142,11 @@ jobs:
             echo "::error::DOCKER_HOST is not set: the tests would not run against rootless Docker"
             exit 1
           fi
-          if ! docker info --format '{{json .SecurityOptions}}' | grep -q 'name=rootless'; then
+          if ! security_options="$(docker info --format '{{json .SecurityOptions}}')"; then
+            echo "::error::Cannot reach the Docker daemon at ${DOCKER_HOST}"
+            exit 1
+          fi
+          if [[ "${security_options}" != *name=rootless* ]]; then
             echo "::error::The Docker daemon at ${DOCKER_HOST} is not running in rootless mode"
             exit 1
           fi
