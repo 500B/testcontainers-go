@@ -223,6 +223,8 @@ jobs:
           echo "docker pause exit code: $?"
           docker unpause tc-probe
           docker rm -f tc-probe
+          # A daemon without cgroups ignores the limit and prints "max".
+          echo "memory.max under --memory 64m: $(docker run --rm --memory 64m alpine:3 cat /sys/fs/cgroup/memory.max 2>&1 | tail -n 1)"
           exit 0
 
       - name: Check out the code under test
@@ -325,16 +327,19 @@ jobs:
           check "PR's verify step" "${EXPECT_GUARD}" "${GUARD}"
           exit "${failed}"
 
-      # Only worth running when the daemon can start containers at all.
+      # Only worth running when the daemon can start containers at all. It runs
+      # even when the comparison above disagreed, so a surprise costs no data.
       - name: go test
-        if: ${{ matrix.full-suite && steps.compare.outputs.start == 'pass' }}
+        id: suite
+        if: ${{ !cancelled() && matrix.full-suite && steps.compare.outputs.start == 'pass' }}
         timeout-minutes: 30
         run: |
           set -o pipefail
           make test-unit 2>&1 | tee "${RUNNER_TEMP}/suite.log"
 
+      # As in the real job: only after a green suite.
       - name: Run checker
-        if: ${{ matrix.full-suite && steps.compare.outputs.start == 'pass' }}
+        if: ${{ !cancelled() && steps.suite.outcome == 'success' }}
         run: ./scripts/check_environment.sh
 
       - name: Suite totals, skipped and failed tests

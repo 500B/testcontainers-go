@@ -2,9 +2,9 @@
 
 **Subject:** [500B/testcontainers-go#1](https://github.com/500B/testcontainers-go/pull/1), "fix(ci): run the rootless Docker job against rootless Docker". Head `34b1325`, 2 commits, +38/−6 in 2 files. It was opened and tested on `main` at `7c8ce26`. `main` is now at `21ca734`, 98 commits further on.
 
-**Written:** 21 December 2026. Updated the same day, after the fork's `main` was brought level with the upstream project.
+**Written:** 21 December 2026. Updated the same day, after the fork's `main` was brought level with the upstream project, and on 23 December, when the temporary workflow was started.
 
-**Status:** analysis only so far. I read the code, the tools the job depends on, and the PR's existing CI logs. The temporary workflow for Step 2 was pushed on 21 December, but GitHub has not started it: no workflow has started in the fork since 22 October, so Actions appears to be switched off there. The PR's own branch is untouched.
+**Status:** analysis done, runner results pending. I read the code, the tools the job depends on, and the PR's existing CI logs. The temporary workflow for Step 2 was first pushed on 21 December, when no workflow could start in the fork. It was pushed again on 23 December, after workflows were enabled there. Its results are not in this document yet. The PR's own branch is untouched.
 
 Line numbers refer to `main` at `21ca734`, or to the PR's branch where it says so.
 
@@ -16,7 +16,7 @@ Line numbers refer to `main` at `21ca734`, or to the PR's branch where it says s
    - It leaves the rootful daemon running. Testcontainers quietly falls back to that daemon whenever the rootless one doesn't answer, so the job could go back to testing the wrong daemon and still pass. Stopping the rootful daemon (two lines) would rule that out. Nobody has tried it.
    - It makes the rootless daemon run containers without cgroups. That costs one test and needs a change to test code. Giving the daemon access to the runner user's systemd session might avoid both. Nobody has tried that either; the PR lists it as a follow-up.
 4. **The evidence is two months old.** The job installs whichever Docker is newest on the day (29.9.2 then, at least 29.9.3 now). `main` has since moved 98 commits ahead of the PR, with about 3,100 changed lines in the core tests that have never run on a rootless daemon.
-5. **What settles it:** one run of a temporary workflow on GitHub's runners, about 20 minutes. It is in the appendix, linted but never run. It is pushed and waiting: it cannot start until Actions runs in the fork.
+5. **What settles it:** one run of a temporary workflow on GitHub's runners, about 20 minutes. It is in the appendix, linted, and was started on 23 December. Its results are not in this document yet.
 
 ## Terms
 
@@ -197,7 +197,7 @@ A sketch, not applied anywhere. It assumes Step 2 confirms that stopping the roo
 
 The results are in "What is checked and what is not" below.
 
-### Step 2: one run of the temporary workflow (pushed, waiting for Actions)
+### Step 2: one run of the temporary workflow (started 23 December)
 
 The workflow in the appendix runs nine jobs in parallel. Seven set the job up in different ways and run the tests; two check that the verify step rejects a wrong daemon.
 
@@ -217,10 +217,11 @@ Each of the seven also:
 
 - prints the runner's facts: whether `runner` has a systemd session, where its session bus is, and which cgroup controllers it has
 - records both daemons' container events while the tests run, so "which daemon did the work" is counted, not inferred
-- runs four telltale tests first and compares the outcome with the "Expected" column, failing the job on a mismatch
+- runs four telltale tests first and compares the outcome with the "Expected" column, failing the job on a mismatch. The full suite still runs after a mismatch, as long as containers start
+- asks the daemon for a container with a 64 MB memory limit and prints the limit the container actually got
 - writes the totals and the list of skipped and failed tests to the job summary
 
-**How to run it.** The appendix file is on the branch `claude/sharp-gauss-cmza6d` as `.github/workflows/tmp-validate-rootless.yml`. It runs only on that branch, and only when a push changes that file, so it needs one more push once Actions runs in the fork. Every job checks out the commit it tests, so neither `main` nor the PR branch is touched.
+**How to run it.** The appendix file is on the branch `claude/sharp-gauss-cmza6d` as `.github/workflows/tmp-validate-rootless.yml`. It runs only on that branch, and only when a push changes that file. Every job checks out the commit it tests, so neither `main` nor the PR branch is touched.
 
 **Cost.** About 20 minutes, set by the slowest job. The repository is public, so the runner time is free.
 
@@ -302,11 +303,11 @@ The CI logs linked above are kept for 90 days by default, so they expire around 
 - **The nightly "latest Docker" workflow has the same fault.** `.github/workflows/docker-projects-latest.yml:38-40` uses the action without `set-host`. The branch `claude/adoring-bohr-u0c6tp` fixes it and has a stricter verify step than this PR. The two should end up with the same one.
 - **The Testcontainers Cloud job falls back to local Docker.** Its token is not passed to the reusable workflow. The branch `claude/jolly-lovelace-aot08s` fixes it.
 - **The documentation names the wrong path.** `docs/features/configuration.md:90` says `${XDG_RUNTIME_DIR}/.docker/run/docker.sock`. The code checks `${XDG_RUNTIME_DIR}/docker.sock` (`internal/core/docker_rootless.go:103`).
-- **The upstream project has the same unfixed job.** The fork's `main` is now identical to upstream's (`21ca734`, 16 December 2026). The fix is worth sending there once it is settled here.
+- **The upstream project has the same unfixed job.** The fork's `main` (`21ca734`) matched upstream's on 21 December. Upstream has added three commits since (`ff4ca94`, 22 December). None of them touches this job, the core library or the core tests. The fix is worth sending upstream once it is settled here.
 
 ## Appendix: the temporary workflow
 
-Linted with actionlint 1.7.12 and shellcheck 0.12.0. The only findings are the SC2337 warning on the two verbatim copies of the PR's verify step. It has never run.
+Linted with actionlint 1.7.12 and shellcheck 0.12.0. The only findings are the SC2337 warning on the two verbatim copies of the PR's verify step.
 
 <details>
 <summary><code>.github/workflows/tmp-validate-rootless.yml</code></summary>
@@ -537,6 +538,8 @@ jobs:
           echo "docker pause exit code: $?"
           docker unpause tc-probe
           docker rm -f tc-probe
+          # A daemon without cgroups ignores the limit and prints "max".
+          echo "memory.max under --memory 64m: $(docker run --rm --memory 64m alpine:3 cat /sys/fs/cgroup/memory.max 2>&1 | tail -n 1)"
           exit 0
 
       - name: Check out the code under test
@@ -639,16 +642,19 @@ jobs:
           check "PR's verify step" "${EXPECT_GUARD}" "${GUARD}"
           exit "${failed}"
 
-      # Only worth running when the daemon can start containers at all.
+      # Only worth running when the daemon can start containers at all. It runs
+      # even when the comparison above disagreed, so a surprise costs no data.
       - name: go test
-        if: ${{ matrix.full-suite && steps.compare.outputs.start == 'pass' }}
+        id: suite
+        if: ${{ !cancelled() && matrix.full-suite && steps.compare.outputs.start == 'pass' }}
         timeout-minutes: 30
         run: |
           set -o pipefail
           make test-unit 2>&1 | tee "${RUNNER_TEMP}/suite.log"
 
+      # As in the real job: only after a green suite.
       - name: Run checker
-        if: ${{ matrix.full-suite && steps.compare.outputs.start == 'pass' }}
+        if: ${{ !cancelled() && steps.suite.outcome == 'success' }}
         run: ./scripts/check_environment.sh
 
       - name: Suite totals, skipped and failed tests
