@@ -6,10 +6,6 @@
             "path": "../"
         },
         {
-            "name": "example / nginx",
-            "path": "../examples/nginx"
-        },
-        {
             "name": "module / activemq",
             "path": "../modules/activemq"
         },
@@ -24,6 +20,10 @@
         {
             "name": "module / artemis",
             "path": "../modules/artemis"
+        },
+        {
+            "name": "module / aws",
+            "path": "../modules/aws"
         },
         {
             "name": "module / azure",
@@ -294,6 +294,10 @@
             "path": "../modules/s3mock"
         },
         {
+            "name": "module / sbx",
+            "path": "../modules/sbx"
+        },
+        {
             "name": "module / scylladb",
             "path": "../modules/scylladb"
         },
@@ -348,6 +352,10 @@
         {
             "name": "module / vearch",
             "path": "../modules/vearch"
+        },
+        {
+            "name": "module / victoriastack",
+            "path": "../modules/victoriastack"
         },
         {
             "name": "module / weaviate",
