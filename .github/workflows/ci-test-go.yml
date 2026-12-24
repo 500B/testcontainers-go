@@ -152,6 +152,15 @@ jobs:
           fi
           echo "Testcontainers will use rootless Docker at ${DOCKER_HOST}"
 
+      # Docker publishes container ports from 32768 upwards, and the host takes
+      # the local ports of its own outgoing connections from the same range.
+      # When the two meet, a rootless daemon does not try the next port: the
+      # container fails to start with "address already in use". Move the host's
+      # connections up, out of the way.
+      - name: Move the host's outgoing connections off the ports Docker publishes
+        if: ${{ inputs.rootless-docker }}
+        run: sudo sysctl -w net.ipv4.ip_local_port_range="40000 60999"
+
       - name: Check out code into the Go module directory
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
