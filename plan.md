@@ -1,10 +1,10 @@
 # Validation plan: the rootless Docker job fix
 
-**Subject:** [500B/testcontainers-go#1](https://github.com/500B/testcontainers-go/pull/1), "fix(ci): run the rootless Docker job against rootless Docker". It was reviewed at head `34b1325`: 2 commits, +38/−6 in 2 files, opened and tested on `main` at `7c8ce26`. `main` is now at `21ca734`, 98 commits further on. Since Step 5 the PR's head is `488f8ed`: `main` merged in and three more commits, which leave +42/−0 in 1 file against `main`.
+**Subject:** [500B/testcontainers-go#1](https://github.com/500B/testcontainers-go/pull/1), "fix(ci): run the rootless Docker job against rootless Docker". It was reviewed at head `34b1325`: 2 commits, +38/−6 in 2 files, opened and tested on `main` at `7c8ce26`. `main` is now at `21ca734`, 98 commits further on. Since Step 7 the PR's head is `1028f6e`: `main` merged in and four more commits, which leave +51/−0 in 1 file against `main`.
 
-**Written:** 21 December 2026. Results added on 23 December 2026, after two runs of a temporary workflow on GitHub's runners and a run of the PR's own pipeline.
+**Written:** 21 December 2026. Results added on 23 December 2026, after two runs of a temporary workflow on GitHub's runners and a run of the PR's own pipeline. Step 7 added on 24 December 2026.
 
-**Status:** All six steps are done. The PR as reviewed did not pass on today's `main`. On 23 December its branch was changed to the job recommended here, and both of its rootless jobs then passed in the real pipeline, on the rootless daemon. The pipeline as a whole cannot end green in this fork, for reasons that have nothing to do with the PR; Step 5 lists them. One decision is open: whether to add a step against port collisions, which made one of the two jobs retry a test. See "Published ports collide" under "Related findings".
+**Status:** Steps 1 to 6 are done. Step 7 is done except for one check that waits on GitHub. The PR as reviewed did not pass on today's `main`. On 23 December its branch was changed to the job recommended here, and both of its rootless jobs then passed in the real pipeline, on the rootless daemon, one of them after a test was retried for a port collision. On 24 December, with your go-ahead, the branch got a fifth step against that collision. Outside GitHub, a rootless daemon reproduced the failure on demand and no longer failed with the step's setting. **The PR's pipeline has not run with the fifth step:** GitHub has started no workflow in this fork since 23 December, 09:56 UTC, and I cannot see why from here. Step 7 has the details. The pipeline as a whole cannot end green in this fork in any case, for reasons that have nothing to do with the PR; Step 5 lists them.
 
 Line numbers refer to `main` at `21ca734`, or to the PR's branch where it says so.
 
@@ -15,9 +15,10 @@ Line numbers refer to `main` at `21ca734`, or to the PR's branch where it says s
 3. **A different setup for the daemon does better.** The runner user has a systemd session. The rootless daemon cannot find it, because the setup action replaces the variable that points to it. Naming the session's bus in `DBUS_SESSION_BUS_ADDRESS` is enough. The daemon then keeps its cgroups, both pause tests pass, and no test code has to change.
 4. **The rootful daemon can be stopped.** Nothing in the suite needs it. Stopping it removes the silent fallback that hid the fault for two years.
 5. **The recommended job is stable.** Ten runs on `main` as it is, across Go 1.26 and 1.27, were all green: five as recommended, and five with the port remedy of item 6 added. Each ran 955 tests and skipped 9; no test failed and none had to be retried.
-6. **One flaky failure comes from rootless Docker itself, and it reaches the PR's job.** A published port sometimes fails with "address already in use". It hit 3 of the 11 test runs on a rootless daemon that had no remedy, one of them in the PR's own pipeline, and none of the 5 runs that had one. The suite's retries absorbed every failure. The cause and the remedy are under "Related findings".
+6. **One flaky failure comes from rootless Docker itself, and it reaches the PR's job.** A published port sometimes fails with "address already in use". It hit 3 of the 11 test runs on a rootless daemon that had no remedy, one of them in the PR's own pipeline, and none of the 5 runs that had one. The suite's retries absorbed every failure. Step 7 reproduced the failure on demand, outside GitHub, and showed that the remedy removes its cause. The details are under "Related findings".
 7. **The runner changed under the job.** `ubuntu-latest` is now Ubuntu 26.04 with Docker 29.10.2. October's run was on Ubuntu 24.04 with Docker 29.9.2. What passed in October still passes.
-8. **Done on 23 December, with your go-ahead:** the PR's branch has `main` merged in and carries the recommended job, and its description is rewritten. In the PR's own pipeline both rootless jobs passed on the rootless daemon; one of them needed one retry for the port collision of item 6. That is Step 5. Adding the port remedy of item 6 to the PR is still open, and yours to decide.
+8. **Done on 23 December, with your go-ahead:** the PR's branch has `main` merged in and carries the recommended job, and its description is rewritten. In the PR's own pipeline both rootless jobs passed on the rootless daemon; one of them needed one retry for the port collision of item 6. That is Step 5.
+9. **Done on 24 December, with your go-ahead:** the PR's branch carries the port remedy of item 6 as a fifth step, and its description says so. **Not done:** the PR's pipeline has not run on the new head, because GitHub has started no workflow in this fork since 23 December. That is Step 7.
 
 ## Terms
 
@@ -189,7 +190,7 @@ These applied to the description as it was. Step 5 rewrote it.
 
 ### The job I recommend
 
-These four steps replace the PR's two. They are the steps Step 4 ran. Only the `if:` lines are added, and the `id` and `continue-on-error` that the measurements needed are left out. Step 5 put them on the PR's branch, where the setup step and the verify step also keep the comments the PR already had.
+These four steps replace the PR's two. They are the steps Step 4 ran. Only the `if:` lines are added, and the `id` and `continue-on-error` that the measurements needed are left out. Step 5 put them on the PR's branch, where the setup step and the verify step also keep the comments the PR already had. Step 7 added a fifth step after them, against port collisions; it is shown there.
 
 ```yaml
       # Rootless Docker asks the user's systemd session to create a cgroup for
@@ -247,6 +248,7 @@ Compared with the PR's branch as it was before Step 5:
 | Verify step with `docker info \| grep -q` | Replace its body with the version above. |
 | Skip in `reuse_test.go` | Remove. |
 | Description | Rewrite to match, citing the CI runs. |
+| Nothing against port collisions | Add the fifth step (Step 7). |
 
 ## Validation plan
 
@@ -353,7 +355,7 @@ You gave the go-ahead on 23 December. One push took the PR branch `claude/sharp-
 | `b5859bb` | Adds the step that stops the rootful daemon. |
 | `488f8ed` | Replaces the body of the verify step. |
 
-Against `main` the PR now changes one file, `.github/workflows/ci-test-go.yml`, by +42/−0. Checked before the push:
+Against `main` the PR then changed one file, `.github/workflows/ci-test-go.yml`, by +42/−0. Step 7 has since made that +51/−0. Checked before the push:
 
 - The four steps are the ones Step 4 ran. A script compared them; only the `if:` lines and the comments differ.
 - actionlint 1.7.12 with shellcheck 0.12.0 reports the same nine findings for the file as on `main`. None is in the new steps.
@@ -400,11 +402,84 @@ The lists of skipped tests are identical in the first four rows. In the last row
 
 ### Step 6: clean up (done)
 
-The temporary workflow was deleted from `claude/sharp-gauss-cmza6d` by commit `8dd985b`, which added the results of Steps 2 to 4. Both versions stay in the branch's history: the first at `f239b37d`, the second at `6e64ff78`. The second is reproduced in the appendix.
+The temporary workflow was deleted from `claude/sharp-gauss-cmza6d` by commit `8dd985b`, which added the results of Steps 2 to 4. Both versions stay in the branch's history: the first at `f239b37d`, the second at `6e64ff78`. The second is reproduced in the appendix. Step 7 added a third version and removed it again.
+
+### Step 7: add the port remedy to the PR (24 December)
+
+On 24 December you chose "Rootless job, fix retry": add the step against port collisions to the PR, update its description, and leave the fork's other red checks alone.
+
+**The change.** One push took the PR branch `claude/sharp-ride-h2ay78` from `488f8ed` to `1028f6e`. The new commit adds a fifth step, after the verify step:
+
+```yaml
+      # Docker publishes container ports from 32768 upwards, and the host takes
+      # the local ports of its own outgoing connections from the same range.
+      # When the two meet, a rootless daemon does not try the next port: the
+      # container fails to start with "address already in use". Move the host's
+      # connections up, out of the way.
+      - name: Move the host's outgoing connections off the ports Docker publishes
+        if: ${{ inputs.rootless-docker }}
+        run: sudo sysctl -w net.ipv4.ip_local_port_range="40000 60999"
+```
+
+Against `main` the PR now changes one file, `.github/workflows/ci-test-go.yml`, by +51/−0, in seven commits. Its description names the fifth step and no longer lists it as a follow-up. Checked before the push:
+
+- actionlint 1.7.12 with shellcheck 0.12.0 still reports the same nine findings for the file as on `main`, and none for the new step.
+- The five rootless steps are steps 3 to 7 of the job, in order, each with `if: ${{ inputs.rootless-docker }}`.
+- The command is the one Step 4's five `final-ports` jobs ran.
+
+**The failure and the remedy, reproduced.** Step 4 never caught a collision while it was recording, so the cause was an inference. I therefore ran a rootless daemon in this session's own Linux container and made the collision happen on purpose.
+
+- *Setup.* Docker 29.9.3 and RootlessKit 3.4.0, started with Docker's own `dockerd-rootless.sh`. RootlessKit ran with the options the runner's log shows: `--net=slirp4netns --port-driver=builtin --detach-netns`. RootlessKit is the version the runner had. Docker is one minor version behind the runner's 29.10.2, and the code involved is the same in both: `git diff docker-v29.9.3 docker-v29.10.2` is empty for `daemon/libnetwork/portallocator`, `daemon/libnetwork/portmappers/nat`, `daemon/internal/rootless` and `daemon/start_linux.go`. The container has no systemd, so this daemon ran without cgroups, which play no part in publishing ports. The kernel was Linux 6.18; the runner's was 7.0.
+- *Method.* A helper opens 12,000 ordinary outgoing connections on the host and keeps them open. The kernel chooses their local ports, as it does for any connection. Then 30 containers are started one after another, each publishing one port. The helper and the loop are in the second appendix.
+
+| Trial | Daemon | Host's port range | Local ports of the 12,000 connections | Starts refused, of 30 |
+|---|---|---|---|---|
+| No connections open | Rootless | 32768–60999 | None | 0 |
+| Default range | Rootless | 32768–60999 | 8,050 different ports, 2,051 of them below 40000 | **6** |
+| Range raised after the daemon started, as in the PR | Rootless | 40000–60999 | 7,139 different ports, none below 40000 | **0** |
+| Range raised before the daemon started | Rootless, started anew | 40000–60999 | 7,183 different ports, none below 40000 | **0** |
+| Control | Rootful | 32768–60999 | 8,034 different ports, 2,068 of them below 40000 | 0 |
+
+What the trials show:
+
+- **The error is the runner's.** Each refused start failed with `failed to set up container networking: driver failed programming external connectivity on endpoint …: error while calling RootlessKit PortManager.AddPort(): listen tcp4 0.0.0.0:32804: bind: address already in use`. Apart from the port, that is the text of the seven failures on the runners.
+- **A refused port is a held port.** In the second trial Docker tried ports 32803 to 32832. The six it was refused, 32804, 32808, 32810, 32812, 32820 and 32824, were each the local port of one of the host's connections. None of the 24 ports it got was.
+- **Docker's own range does not move.** With the host's range at 40000–60999, the daemon's network namespace still read `32768 60999`. That also held for the daemon that was started after the range was raised, and that daemon published 32768 first. So the order of the two steps does not matter, and Docker keeps publishing below 40000 while the host's new connections stay above it.
+- **A rootful daemon does not have the problem.** Given the same connections in its own network namespace, it logged "Failed to allocate port" 19 times, passed over those 19 ports, each of them held by a connection, and started all 30 containers.
+- **The same in small.** With three connections placed by hand on the next three ports, the rootless daemon refused three starts in a row and gave the fourth the next free port.
+
+Limits of this reproduction:
+
+- It did not run on a GitHub runner. It shows what the cause does and that the step's setting removes it. It does not show how often the cause occurs on a runner; that still rests on the counts under "Published ports collide".
+- 12,000 open connections are far more than a runner has. The number makes a collision near certain within 30 ports. On a runner one connection on the wrong port is enough.
+- One connection that was open before the range was raised kept its port below 40000. The step cannot move such a connection.
+
+**Not done: the PR's pipeline on `1028f6e`.** GitHub has started no workflow in this fork since 23 December, 09:55:52 UTC:
+
+| Event on 24 December | UTC | What the same event started on 23 December | What it started now |
+|---|---|---|---|
+| Push to the PR's branch (`1028f6e`) | 03:51 | Main pipeline, CodeQL, Release Drafter and Enforce conventions, within five seconds | Nothing |
+| Push to this branch (`1fe18a8`, the temporary workflow described below) | 03:59 | The same four for pull request 2, and the temporary workflow | Nothing |
+| Edit of the PR's description | 04:02 | Enforce conventions | Nothing |
+
+That was the state at 04:18 UTC. The workflows are listed as active, and no run is waiting for approval. This session cannot read the fork's Actions settings, so I cannot tell a delay at GitHub from Actions being switched off for the fork. Before you enabled the workflows on 23 December it looked the same. Only you can check it, in the fork's Actions tab and settings.
+
+A push that started nothing is not repeated by GitHub later, unless it is only delayed. If Actions was off, the pipeline needs a new event on the PR once it is on again.
+
+When the pipeline runs on `1028f6e`, this has to hold:
+
+- both rootless jobs are green, with the five setup steps passed
+- the fifth step logs `net.ipv4.ip_local_port_range = 40000 60999`
+- each job has 955 tests and 9 skipped, every banner on the rootless socket, and both pause tests passing, as in Step 5
+- the other core jobs match the baseline, as in Step 5
+
+A retry for "address already in use" is to be recorded either way. One pipeline is two runs, and two runs cannot settle a rate of about one in four.
+
+**A check on runners, prepared and not run.** A third version of the temporary workflow makes the same collision on a runner. It has three legs: the PR's order of steps on `ubuntu-latest`, the range raised before the daemon starts on `ubuntu-latest`, and the PR's order on `ubuntu-24.04`. Each leg runs the PR's four setup steps unchanged and publishes one port. It then holds the next three ports with connections on the host, asks Docker to publish four times, and expects three refusals with the RootlessKit error and a fourth start. It also samples the local ports of 2,000 host connections before and after the range is raised, and it fails unless all nine expectations hold, among them the `systemd` cgroup driver and a working pause. actionlint reports nothing for it. It was pushed to this branch as `1fe18a8`, and GitHub did not start it. The commit that adds this section removes the file again. The workflow stays in the branch's history at `1fe18a8`, and running it needs only a push that puts the file back. Its third leg would also settle the `ubuntu-24.04` row of "What is checked and what is not".
 
 ## Acceptance checklist
 
-The PR is validated when all of these hold on its final head. All of them held on `488f8ed` on 23 December.
+The PR is validated when all of these hold on its final head. The first nine held on `488f8ed` on 23 December. The head is now `1028f6e`, and the last item waits for its pipeline.
 
 - [x] Both "Test with Rootless Docker" jobs (Go 1.26.x and 1.27.x) are green in the real pipeline. (Step 5. The Go 1.27 job needed one retry.)
 - [x] Every "Resolved Docker Host" line in those jobs shows the rootless socket. None shows `/var/run/docker.sock`. (Step 5.)
@@ -414,9 +489,10 @@ The PR is validated when all of these hold on its final head. All of them held o
 - [x] The ordinary core, reaper-off, Podman and Testcontainers Cloud jobs have the same totals and skips as on `main`. (Step 5.)
 - [x] The verify step fails for each of: no `DOCKER_HOST`, a rootful daemon, an unreachable daemon. (Step 4's guard jobs.)
 - [x] Five consecutive runs of the final configuration are green. (Step 4: ten. Step 5 adds two.)
-- [x] The workflow file adds no actionlint findings. (Step 5.)
+- [x] The workflow file adds no actionlint findings. (Steps 5 and 7.)
+- [ ] With the fifth step, on `1028f6e`: both rootless jobs are green and the step logs the raised range. (Step 7: GitHub has not run the pipeline yet.)
 
-The checklist does not ask for a run without retries. Step 4 had none in ten runs; the real pipeline had one in two. See "Published ports collide" under "Related findings".
+The checklist does not ask for a run without retries. Step 4 had none in ten runs; the real pipeline had one in two, before the fifth step. With the step a retry for a port collision should be rare, and one pipeline cannot show how rare. See "Published ports collide" under "Related findings".
 
 ## What is checked and what is not
 
@@ -438,22 +514,27 @@ The checklist does not ask for a run without retries. Step 4 had none in ten run
 | Both verify steps reject a missing `DOCKER_HOST`, a rootful daemon and an unreachable daemon | Checked on a runner | Step 2 for the PR's version; Step 4's guard jobs for the recommended one |
 | The recommended job needs no change to test code | Checked, 23 December | Step 4 ran on `main` as it is |
 | The recommended job is not flaky | Checked, 23 December: 12 of 12 runs green. One test was retried once, in the real pipeline, for a port collision | Steps 4 and 5 |
-| Why published ports sometimes collide | Partly checked: the mechanism is, its link to the seven failures is inferred | "Published ports collide" below |
+| Why published ports sometimes collide | Checked for the mechanism: reproduced on demand outside GitHub on 24 December, with the runner's error text. That the seven failures on runners had this cause is still inferred | Step 7; "Published ports collide" below |
+| Raising the host's port range keeps the host's new connections off Docker's ports, whichever of the two steps comes first | Checked outside GitHub, 24 December: 0 of 30 starts refused in either order, against 6 of 30 without. On runners Step 4 showed the range and Docker's first port, not a collision | Step 7; Step 4, `final-ports` |
+| A rootful daemon passes over a port that a host connection holds | Checked outside GitHub, 24 December | Step 7, control |
+| The PR's pipeline passes with the fifth step | Not checked: GitHub has not run it | Step 7 |
 | The recommended job passes in the real pipeline, next to the other jobs | Checked, 23 December: both jobs green, one after one retry; the other core jobs match the baseline | Step 5 |
-| The recommended job works on the `ubuntu-24.04` image | Not checked | `ubuntu-latest` no longer selects that image, and the job uses `ubuntu-latest` |
+| The recommended job works on the `ubuntu-24.04` image | Not checked | `ubuntu-latest` no longer selects that image, and the job uses `ubuntu-latest`. The third temporary workflow has a leg for it (Step 7) |
 
-The October logs linked above are kept for 90 days by default, so they expire around 20 January 2027. The December logs expire around 23 March 2027.
+The October logs linked above are kept for 90 days by default, so they expire around 20 January 2027. The logs of 23 December expire around 23 March 2027.
 
 ## Related findings outside this PR
 
 - **Published ports collide with the host's own connections under rootless Docker.** Seven test failures on 23 December read "error while calling RootlessKit PortManager.AddPort(): listen tcp4 0.0.0.0:<port>: bind: address already in use": three in `pr-old-base`, three in `no-rootful`, and one in the PR's own pipeline after Step 5. All seven passed when retried. They fell in 3 of the 11 runs of the core suite on a rootless daemon that had no remedy. The 5 runs with the remedy had none.
   - **Mechanism.** Docker publishes host ports in sequence from the bottom of the kernel's range for outgoing connections, 32768 upwards (moby `docker-v29.10.2`, `daemon/libnetwork/portallocator/portallocator.go`). Every Step 4 job published 32768 first, and a core run publishes about a hundred ports. The host's own outgoing connections take their local ports from the same range. A port that an outgoing connection holds, or held in the last minute, cannot be listened on; I confirmed that locally on Linux 6.18. A rootful daemon notices and quietly tries the next port (`portallocator/osallocator_linux.go:56-74`). A rootless daemon sets up container networking in a network namespace of its own (`daemon/start_linux.go:37-39`, `daemon/daemon_linux.go:232-241`). It makes the same check there, where the host's connections are invisible, and then asks RootlessKit to listen on the port on the host. If that fails, nothing retries (`portmappers/nat/mapper_linux.go:111-113`, `:158-185`). The daemon's log shows both kinds. Where it catches a collision itself it logs "Failed to allocate port" and moves on: twice in `pr-old-base` and twice in the PR's Go 1.27 job, each time within seconds of an unretried failure a few ports away.
   - **Seen on the runner.** Step 4 recorded the host's sockets on Docker's port range once a second. In each of the five `final` jobs the range held outgoing connections to between five and ten remote servers, mostly at Cloudflare and AWS addresses. The five `final-ports` jobs raise the host's range with `sudo sysctl -w net.ipv4.ip_local_port_range="40000 60999"`. There the range held no such connection apart from one that was already open before the change. Docker still published from 32768 in all five, although the host's range was raised before the first port was published. Docker reads the range on first use and inside its own namespace, which the host's setting does not reach (`portallocator/portallocator.go:70-87`, `portmappers/nat/mapper_linux.go:90`).
-  - **Not established.** No collision happened while the recorder was running, so the link between this mechanism and the seven failures is an inference. It fits: all seven ports are even, and the kernel gives outgoing connections even ports. After Step 4 it looked as if only cgroup-less daemons were affected. The PR's own pipeline showed that was chance. That the remedy removes the failures rests on 5 clean runs, against 3 affected runs in 11 without it. If the remedy did nothing, five clean runs in a row would still happen about one time in five.
-  - **Recommendation, revised after Step 5.** Add the remedy to the PR as a fifth step, after the verify step, where Step 4 ran it: `sudo sysctl -w net.ipv4.ip_local_port_range="40000 60999"`. Until Step 5 I advised waiting until "address already in use" appeared in the job's retries. It appeared in the PR's first real pipeline. The job is green either way, because the suite retries failed tests, but about one run in four needs those retries. I also wrote that the remedy depends on the order of two steps. It does not: the host's setting never reaches Docker, as the `final-ports` jobs show. The remedy leaves two things as they are. A host connection that was open before the step keeps its port. And collisions inside Docker's own namespace still happen, but Docker retries those itself. The step is not on the PR's branch. That is a further change to the branch, and it waits for your decision.
+  - **Reproduced on 24 December.** Step 7 made the collision happen on purpose, on a rootless daemon outside GitHub. With ordinary connections open on the host, 6 of 30 container starts were refused with this error, each on a port that one of the connections held. With the host's range raised, none of 30 was refused, in either order of the two steps. A rootful daemon passed over the held ports and started every container.
+  - **Not established.** No collision happened on a runner while the recorder was running, so that the seven failures had this cause is still an inference. It fits: the error text is the one Step 7 reproduced, all seven ports are even, and the kernel gives outgoing connections even ports. After Step 4 it looked as if only cgroup-less daemons were affected. The PR's own pipeline showed that was chance. How much rarer the step makes the failure on a runner is not measured. Five runs with it were clean, against 3 affected runs in 11 without it; if the remedy did nothing, five clean runs in a row would still happen about one time in five.
+  - **Recommendation, revised after Step 5.** Add the remedy to the PR as a fifth step, after the verify step, where Step 4 ran it: `sudo sysctl -w net.ipv4.ip_local_port_range="40000 60999"`. Until Step 5 I advised waiting until "address already in use" appeared in the job's retries. It appeared in the PR's first real pipeline. The job is green either way, because the suite retries failed tests, but about one run in four needs those retries. I also wrote that the remedy depends on the order of two steps. It does not: the host's setting never reaches Docker, as the `final-ports` jobs show. The remedy leaves two things as they are. A host connection that was open before the step keeps its port. And collisions inside Docker's own namespace still happen, but Docker retries those itself. Step 7 put the step on the PR's branch on 24 December, with your go-ahead.
 - **"Enforce conventions" does not start in this fork.** Every run of 23 December ended with `startup_failure`: on each push to pull request 2 (for example [run 51275618836](https://github.com/500B/testcontainers-go/actions/runs/51275618836)), and on PR 1 for the push and for each edit of its description (for example [run 51291897484](https://github.com/500B/testcontainers-go/actions/runs/51291897484)). It last ran in October, successfully. Since then `main` has moved it to a newer commit of `amannn/action-semantic-pull-request`. That commit is the action's published tag `v6.1.3`, so the reference is valid. The cause is therefore more likely in the fork's Actions settings, for example in which actions may run. I cannot read those settings or the failure reason from here.
 - **"Test core using sbx" cannot pass in this fork.** It needs the `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets and fails in its first step without them. It runs for every pull request from a branch of this repository that touches the core module, and the final `end` job requires it (`.github/workflows/ci.yml`), so no such pull request can have a green pipeline here. PR 1 and pull request 2 both show it.
-- **One macOS job per pipeline got no runner.** Both pipelines of 23 December have two modulegen jobs on `macos-latest`, and in each pipeline GitHub dropped one of them after more than 20 minutes in the queue: [Go 1.26 in the PR's pipeline](https://github.com/500B/testcontainers-go/actions/runs/51291903835/job/158452935979) and [Go 1.27 in the baseline](https://github.com/500B/testcontainers-go/actions/runs/51284919563/job/158425638881). The other job got a runner after two to five minutes. The `end` job reports the affected group as "abandoned" and fails. I do not know the cause. It may be a limit on macOS jobs for this account or a passing shortage; re-running the dropped job would tell.
+- **One macOS job per pipeline got no runner.** Both pipelines of 23 December have two modulegen jobs on `macos-latest`, and in each pipeline GitHub dropped one of them after more than 20 minutes in the queue: [Go 1.26 in the PR's pipeline](https://github.com/500B/testcontainers-go/actions/runs/51291903835/job/158452935979) and [Go 1.27 in the baseline](https://github.com/500B/testcontainers-go/actions/runs/51284919563/job/158425638881). The other job got a runner after two to five minutes. The `end` job reports the affected group as "abandoned" and fails. I do not know the cause. It may be a limit on macOS jobs for this account or a passing shortage; re-running the dropped job would tell. A third pipeline that day, [run 51303203588](https://github.com/500B/testcontainers-go/actions/runs/51303203588) for pull request 2, lost both macOS jobs the same way.
+- **The Podman job timed out once on unchanged code.** In that third pipeline "Test core using Podman (1.26.x)" stopped at the 30-minute test timeout: `DONE 590 tests, 3 skipped, 3 failures in 1800.075s` ([job](https://github.com/500B/testcontainers-go/actions/runs/51303203588/job/158488182420)). The change under test was this document alone, so it is a flake of that job on `main`. I have not looked into it.
 - **Three host-network tests never run in CI.** `TestContainerWithHostNetworkOptions`, `TestContainerWithHostNetwork` (`docker_test.go:57`, `:120`) and `TestContainerWithNetworkModeAndNetworkTogether` (`network/network_test.go:446`) skip whenever `XDG_RUNTIME_DIR` is set. GitHub's runners set it, so the tests are skipped in every job, rootful ones included. All of the 23 December jobs show these three skips.
 - **The nightly "latest Docker" workflow has the same fault.** `.github/workflows/docker-projects-latest.yml:38-40` uses the action without `set-host`. The branch `claude/adoring-bohr-u0c6tp` fixes it, but with the cgroup-less daemon and the `reuse_test.go` skip that PR 1 has now dropped. It needs the same change PR 1 got in Step 5.
 - **The Testcontainers Cloud job falls back to local Docker.** Its token is not passed to the reusable workflow. This fork has no token at all, and there the job passes with every test program on `/var/run/docker.sock` ([job](https://github.com/500B/testcontainers-go/actions/runs/51284919563/job/158425627236)): an empty token does not fail it. The branch `claude/jolly-lovelace-aot08s` fixes it.
@@ -462,7 +543,7 @@ The October logs linked above are kept for 90 days by default, so they expire ar
 
 ## Appendix: the temporary workflow
 
-This is the second version, the one Step 4 ran. It is no longer on the branch (Step 6). The first version, which Step 2 ran, is at commit `f239b37d`.
+This is the second version, the one Step 4 ran. It is no longer on the branch (Step 6). The first version, which Step 2 ran, is at commit `f239b37d`. A third version, written for Step 7, is at commit `1fe18a8`; GitHub has not run it.
 
 One comment in it turned out to be wrong. It says the port step must come after the daemon has started. The order does not matter: see "Published ports collide" under "Related findings".
 
@@ -851,5 +932,81 @@ jobs:
           GUARD: ${{ steps.guard.outcome }}
         run: test "${GUARD}" = "failure"
 ````
+
+</details>
+
+## Appendix: the port test outside GitHub
+
+Step 7 used these. The rootless daemon ran as an unprivileged user with subordinate uid and gid ranges, with `rootlesskit` 3.4.0, `slirp4netns` and Docker 29.9.3 on the `PATH`:
+
+```bash
+DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns XDG_RUNTIME_DIR=/tmp/rl-run \
+  dockerd-rootless.sh --host=unix:///tmp/rl-run/docker.sock --exec-opt native.cgroupdriver=cgroupfs
+```
+
+The port driver `builtin` and `--detach-netns` are that script's defaults with RootlessKit 3. The control daemon was a rootful `dockerd` started inside a network namespace of its own (`unshare -n`), with the helper started in the same namespace.
+
+<details>
+<summary>The helper that holds the host's connections, and the loop that publishes ports</summary>
+
+```python
+"""Open N ordinary outgoing TCP connections on this host and keep them open.
+
+usage: holdmany.py N PORTS_FILE READY_FILE
+The kernel chooses each local port, as it does for any outgoing connection.
+Two connections go to each of N/2 loopback addresses. The local ports are
+written to PORTS_FILE, one per line.
+"""
+import os
+import pathlib
+import resource
+import socket
+import sys
+import time
+
+n, ports_file, ready = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+listener.bind(("0.0.0.0", 20082))
+listener.listen(4096)
+# The accepting side runs in a child process, so that each side has its own limit of open files.
+if os.fork() == 0:
+    accepted = []
+    while True:
+        conn, _ = listener.accept()
+        accepted.append(conn)
+listener.close()
+held = []
+for i in range(n):
+    k = i // 2
+    addr = "127.%d.%d.%d" % (1 + k // 62500, 1 + (k // 250) % 250, 1 + k % 250)
+    held.append(socket.create_connection((addr, 20082), timeout=10))
+ports = sorted({s.getsockname()[1] for s in held})
+pathlib.Path(ports_file).write_text("".join("%d\n" % p for p in ports))
+print(
+    "host connections open: %d, distinct local ports: %d, lowest: %d, below 40000: %d"
+    % (len(held), len(ports), ports[0], sum(1 for p in ports if p < 40000)),
+    flush=True,
+)
+pathlib.Path(ready).write_text("ready\n")
+time.sleep(1800)
+```
+
+```bash
+# tiny:1 is any image whose process keeps running. DOCKER_HOST points at the daemon under test.
+python3 holdmany.py 12000 held.txt ready &
+until [ -f ready ]; do sleep 0.1; done
+for i in $(seq 1 30); do
+  if out="$(docker run -d --name "t${i}" -p 80 tiny:1 2>&1)"; then
+    echo "started $(docker port "t${i}" 80/tcp | head -n 1 | sed 's/.*://')"
+  else
+    echo "refused $(grep -o -E '0\.0\.0\.0:[0-9]+' <<< "${out}")"
+  fi
+done
+```
+
+Between two trials the old connections were closed and given 60 seconds to leave the kernel's tables. The host's range was changed with the PR's own command, `sysctl -w net.ipv4.ip_local_port_range="40000 60999"`.
 
 </details>
