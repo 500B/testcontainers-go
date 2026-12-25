@@ -1,10 +1,11 @@
 # TEMPORARY: validates PR #1 (rootless Docker job) on GitHub runners.
 # Lives only on the scratch branch named below. Never merge it.
-# Fourth version. It shows on a runner why a published port fails with
-# "address already in use" under rootless Docker, and what the port-range
-# step of the PR changes. Earlier versions: f239b37d (seven setups compared),
-# 6e64ff78 (stability), cad81fcf (third version: its ubuntu-24.04 job met a
-# fourth, unplanned refusal, which the fixed count of that check did not allow).
+# Fifth version. Earlier versions: f239b37d (seven setups compared), 6e64ff78
+# (stability), cad81fcf and 02e15a67 (why a published port fails with "address
+# already in use" under rootless Docker, and what the port step of the PR
+# changes). This one repeats the trial under load, tries moving Docker's own
+# port range in place of the host's, and watches what the port step leaves
+# behind on the host.
 name: TEMP validate rootless job
 
 on:
@@ -22,292 +23,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Three host connections take the ports Docker would publish next. Every
-  # refused start is matched with the host socket that holds its port.
-  mechanism:
-    name: "mechanism (${{ matrix.os }})"
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        # ubuntu-24.04 is the older image, which the Podman and sbx jobs still use.
-        os: [ubuntu-latest, ubuntu-24.04]
-    steps:
-      - name: Runner facts
-        run: |
-          set +e
-          uname -r
-          echo "host ip_local_port_range: $(tr '\t' ' ' < /proc/sys/net/ipv4/ip_local_port_range)"
-          echo "host ip_local_reserved_ports: $(cat /proc/sys/net/ipv4/ip_local_reserved_ports)"
-          echo "open files: soft $(ulimit -Sn), hard $(ulimit -Hn)"
-          ls -la "/run/user/$(id -u)/bus"
-          exit 0
-
-      - name: Write the two helpers
-        run: |
-          cat > "${RUNNER_TEMP}/sample.py" <<'EOF'
-          """Open N outgoing TCP connections on this host and report the local ports the kernel chose.
-
-          usage: sample.py N LABEL
-          Two connections go to each of N/2 different loopback addresses, because the
-          kernel starts its search for a local port at a place that depends on the
-          destination.
-          """
-          import socket
-          import sys
-          import threading
-
-          n, label = int(sys.argv[1]), sys.argv[2]
-          listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-          listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-          listener.bind(("0.0.0.0", 20080))
-          listener.listen(1024)
-
-
-          def serve():
-              while True:
-                  try:
-                      conn, _ = listener.accept()
-                  except OSError:
-                      return
-                  conn.close()
-
-
-          threading.Thread(target=serve, daemon=True).start()
-          ports = []
-          for i in range(n):
-              k = i // 2
-              addr = "127.0.%d.%d" % (1 + k // 250, 1 + k % 250)
-              with socket.create_connection((addr, 20080), timeout=5) as s:
-                  ports.append(s.getsockname()[1])
-          below = sum(1 for p in ports if p < 40000)
-          window = sum(1 for p in ports if 32768 <= p < 32968)
-          even = sum(1 for p in ports if p % 2 == 0)
-          print(
-              "%s: connections=%d lowest=%d highest=%d below_40000=%d in_32768_to_32967=%d even=%d"
-              % (label, len(ports), min(ports), max(ports), below, window, even)
-          )
-          EOF
-          cat > "${RUNNER_TEMP}/hold.py" <<'EOF'
-          """Hold COUNT consecutive local ports, each as the local port of an open outgoing TCP connection.
-
-          usage: hold.py FIRST_PORT COUNT READY_FILE
-          """
-          import pathlib
-          import socket
-          import sys
-          import time
-
-          first, count, ready = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
-          listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-          listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-          listener.bind(("127.0.0.1", 20081))
-          listener.listen(64)
-          held = []
-          for port in range(first, first + count):
-              s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-              try:
-                  s.bind(("0.0.0.0", port))
-                  s.connect(("127.0.0.1", 20081))
-                  peer, _ = listener.accept()
-                  held.append((s, peer))
-                  print("holding %s:%d -> 127.0.0.1:20081" % (s.getsockname()[0], port), flush=True)
-              except OSError as e:
-                  print("could not hold port %d: %s" % (port, e), flush=True)
-          pathlib.Path(ready).write_text("ready\n")
-          time.sleep(900)
-          EOF
-
-      # With the runner's own settings: where do the host's outgoing connections land?
-      # The 2000 connections are closed again at once, but a closed connection
-      # keeps its local port for another minute.
-      - name: Host connections, default range
-        id: before
-        run: |
-          line="$(python3 "${RUNNER_TEMP}/sample.py" 2000 "default range")"
-          echo "${line}"
-          echo "below=$(sed -E 's/.*below_40000=([0-9]+).*/\1/' <<< "${line}")" >> "${GITHUB_OUTPUT}"
-          ss -Htan 'sport >= :32768 and sport <= :32967' > "${RUNNER_TEMP}/window.txt"
-          echo "closed connections that still keep a local port in 32768-32967: $(awk '$1 == "TIME-WAIT"' "${RUNNER_TEMP}/window.txt" | wc -l)"
-          echo "their ports: $(awk '$1 == "TIME-WAIT" {sub(/.*:/, "", $4); print $4}' "${RUNNER_TEMP}/window.txt" | sort -n | uniq | head -n 30 | paste -sd ' ' -)"
-
-      # ---- The next four steps are the job setup of the PR, unchanged. ----
-
-      - name: Let rootless Docker reach the runner's systemd session
-        run: |
-          bus="/run/user/$(id -u)/bus"
-          if [ ! -S "${bus}" ]; then
-            echo "::error::No systemd user session for $(id -un): ${bus} is missing"
-            exit 1
-          fi
-          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=${bus}" >> "${GITHUB_ENV}"
-
-      - name: Setup rootless Docker
-        uses: docker/setup-docker-action@2bf61fb9464cc67f0cbdeabed6aa0380accd1c70 # v5.5.0
-        with:
-          rootless: true
-          set-host: true
-
-      - name: Stop rootful Docker
-        run: |
-          sudo systemctl stop docker.socket docker.service
-          sudo rm -f /var/run/docker.sock
-
-      - name: Verify the tests use rootless Docker
-        run: |
-          if [ -z "${DOCKER_HOST:-}" ]; then
-            echo "::error::DOCKER_HOST is not set: the tests would not run against rootless Docker"
-            exit 1
-          fi
-          if ! security_options="$(docker info --format '{{json .SecurityOptions}}')"; then
-            echo "::error::Cannot reach the Docker daemon at ${DOCKER_HOST}"
-            exit 1
-          fi
-          if [[ "${security_options}" != *name=rootless* ]]; then
-            echo "::error::The Docker daemon at ${DOCKER_HOST} is not running in rootless mode"
-            exit 1
-          fi
-          echo "Testcontainers will use rootless Docker at ${DOCKER_HOST}"
-
-      # ---- End of the PR's setup. ----
-
-      - name: Where Docker starts publishing, and whether it can pause
-        id: first
-        run: |
-          set +e
-          docker info --format 'daemon: version={{.ServerVersion}} cgroup-driver={{.CgroupDriver}} security={{.SecurityOptions}}'
-          echo "driver=$(docker info --format '{{.CgroupDriver}}')" >> "${GITHUB_OUTPUT}"
-          echo "host ip_local_port_range: $(tr '\t' ' ' < /proc/sys/net/ipv4/ip_local_port_range)"
-          docker run -d --name tc-first -p 80 alpine:3 sleep 900
-          port="$(docker port tc-first 80/tcp | head -n 1 | sed 's/.*://')"
-          echo "first published port: ${port:-<none>}"
-          echo "port=${port}" >> "${GITHUB_OUTPUT}"
-          if docker pause tc-first && docker unpause tc-first; then pause=works; else pause=fails; fi
-          echo "pause: ${pause}"
-          echo "pause=${pause}" >> "${GITHUB_OUTPUT}"
-          exit 0
-
-      # The failure itself, made on purpose: three connections on the host take
-      # the next three ports as their local ports, then Docker is asked to
-      # publish twelve times. A port that a connection of the first step still
-      # keeps may be refused as well.
-      - name: Publish while host connections hold the next ports
-        id: held
-        env:
-          FIRST_PORT: ${{ steps.first.outputs.port }}
-        run: |
-          set +e
-          next=$((FIRST_PORT + 1))
-          rm -f "${RUNNER_TEMP}/ready"
-          nohup python3 "${RUNNER_TEMP}/hold.py" "${next}" 3 "${RUNNER_TEMP}/ready" > "${RUNNER_TEMP}/hold.log" 2>&1 &
-          holder=$!
-          for _ in $(seq 1 100); do
-            if [ -f "${RUNNER_TEMP}/ready" ]; then break; fi
-            sleep 0.1
-          done
-          cat "${RUNNER_TEMP}/hold.log"
-          tsv="${RUNNER_TEMP}/mechanism.tsv"
-          : > "${tsv}"
-          for attempt in $(seq 1 12); do
-            name="tc-held-${attempt}"
-            if out="$(docker run -d --name "${name}" -p 80 alpine:3 sleep 900 2>&1)"; then
-              port="$(docker port "${name}" 80/tcp | head -n 1 | sed 's/.*://')"
-              socks="$(ss -Htan "sport = :${port}" | awk '$1 != "LISTEN" {print $1, $4, "->", $5}' | paste -sd ';' -)"
-              echo "attempt ${attempt}: started, published port ${port}; host socket on that port: ${socks:-none}"
-              printf 'started\t%s\t%s\n' "${port}" "${socks}" >> "${tsv}"
-            else
-              port="$(grep -o -E 'listen tcp4 0\.0\.0\.0:[0-9]+: bind: address already in use' <<< "${out}" | grep -o -E ':[0-9]+:' | tr -d ':' | head -n 1)"
-              if [ -n "${port}" ]; then
-                socks="$(ss -Htan "sport = :${port}" | awk '$1 != "LISTEN" {print $1, $4, "->", $5}' | paste -sd ';' -)"
-                echo "attempt ${attempt}: REFUSED, port ${port}; host socket on that port: ${socks:-none found}"
-                printf 'refused\t%s\t%s\n' "${port}" "${socks}" >> "${tsv}"
-                if [ ! -f "${RUNNER_TEMP}/first-refusal.txt" ]; then
-                  grep -m 1 -i 'error' <<< "${out}" > "${RUNNER_TEMP}/first-refusal.txt"
-                fi
-              else
-                echo "attempt ${attempt}: FAILED for another reason: $(grep -m 1 -i 'error' <<< "${out}")"
-                printf 'failed\t-\t\n' >> "${tsv}"
-              fi
-            fi
-          done
-          if [ -f "${RUNNER_TEMP}/first-refusal.txt" ]; then
-            echo "first refusal as Docker reports it: $(cat "${RUNNER_TEMP}/first-refusal.txt")"
-          fi
-          held_refused=0
-          for port in "${next}" "$((next + 1))" "$((next + 2))"; do
-            if awk -F '\t' -v p="${port}" '$1 == "refused" && $2 == p {found = 1} END {exit !found}' "${tsv}"; then
-              held_refused=$((held_refused + 1))
-            fi
-          done
-          {
-            echo "refused=$(awk -F '\t' '$1 == "refused"' "${tsv}" | wc -l)"
-            echo "explained=$(awk -F '\t' '$1 == "refused" && $3 != ""' "${tsv}" | wc -l)"
-            echo "started=$(awk -F '\t' '$1 == "started"' "${tsv}" | wc -l)"
-            echo "started_taken=$(awk -F '\t' '$1 == "started" && $3 != ""' "${tsv}" | wc -l)"
-            echo "other=$(awk -F '\t' '$1 == "failed"' "${tsv}" | wc -l)"
-            echo "held_refused=${held_refused}"
-          } | tee -a "${GITHUB_OUTPUT}"
-          kill "${holder}"
-          exit 0
-
-      # The fifth step of the PR.
-      - name: Move the host's outgoing connections off the ports Docker publishes
-        run: sudo sysctl -w net.ipv4.ip_local_port_range="40000 60999"
-
-      - name: Host connections, raised range
-        id: after
-        run: |
-          line="$(python3 "${RUNNER_TEMP}/sample.py" 2000 "raised range")"
-          echo "${line}"
-          echo "below=$(sed -E 's/.*below_40000=([0-9]+).*/\1/' <<< "${line}")" >> "${GITHUB_OUTPUT}"
-
-      - name: Where Docker publishes now
-        id: later
-        run: |
-          set +e
-          echo "host ip_local_port_range: $(tr '\t' ' ' < /proc/sys/net/ipv4/ip_local_port_range)"
-          docker run -d --name tc-later -p 80 alpine:3 sleep 900
-          port="$(docker port tc-later 80/tcp | head -n 1 | sed 's/.*://')"
-          echo "published port with the raised range: ${port:-<none>}"
-          echo "port=${port}" >> "${GITHUB_OUTPUT}"
-          exit 0
-
-      - name: Compare with what was expected
-        env:
-          BEFORE_BELOW: ${{ steps.before.outputs.below }}
-          AFTER_BELOW: ${{ steps.after.outputs.below }}
-          DRIVER: ${{ steps.first.outputs.driver }}
-          PAUSE: ${{ steps.first.outputs.pause }}
-          FIRST_PORT: ${{ steps.first.outputs.port }}
-          REFUSED: ${{ steps.held.outputs.refused }}
-          EXPLAINED: ${{ steps.held.outputs.explained }}
-          STARTED: ${{ steps.held.outputs.started }}
-          STARTED_TAKEN: ${{ steps.held.outputs.started_taken }}
-          OTHER: ${{ steps.held.outputs.other }}
-          HELD_REFUSED: ${{ steps.held.outputs.held_refused }}
-          LATER_PORT: ${{ steps.later.outputs.port }}
-        run: |
-          failed=0
-          check() {
-            echo "CHECK $1: expected $2, actual $3"
-            if [ "$2" != "$3" ]; then failed=1; fi
-          }
-          some() { if [ "${1:-0}" -gt 0 ]; then echo some; else echo none; fi; }
-          below() { if [ -n "$1" ] && [ "$1" -lt 40000 ]; then echo yes; else echo "no ($1)"; fi; }
-          check "cgroup driver" systemd "${DRIVER}"
-          check "pause" works "${PAUSE}"
-          check "first published port" 32768 "${FIRST_PORT}"
-          check "host connections below 40000, default range" some "$(some "${BEFORE_BELOW}")"
-          check "of the three held ports, refused" 3 "${HELD_REFUSED}"
-          check "refused starts whose port a host socket held" "${REFUSED}" "${EXPLAINED}"
-          check "started containers whose port a host socket held" 0 "${STARTED_TAKEN}"
-          check "starts that failed for another reason" 0 "${OTHER}"
-          check "attempts accounted for" 12 "$((${REFUSED:-0} + ${STARTED:-0} + ${OTHER:-0}))"
-          check "host connections below 40000, raised range" none "$(some "${AFTER_BELOW}")"
-          check "Docker still publishes below 40000" yes "$(below "${LATER_PORT}")"
-          exit "${failed}"
-
   # 12000 ordinary host connections stay open while Docker publishes 30 ports:
   # without the port step of the PR, with it, and with it before the daemon starts.
   load:
@@ -322,14 +37,27 @@ jobs:
           - case: without the port step
             step: none
             expect: some
+            first: "32768"
           # The job as the PR has it now: the port step follows the daemon's start.
           - case: with the port step
             step: after
             expect: none
+            first: "32768"
           # The other order, to see whether the order matters.
           - case: with the port step before the daemon starts
             step: before
             expect: none
+            first: "32768"
+          # In place of the port step: leave the host alone and move the range
+          # Docker publishes from, inside Docker's own network namespace.
+          - case: Docker's range moved, with nsenter
+            step: netns-nsenter
+            expect: none
+            first: "20000"
+          - case: Docker's range moved, with a container
+            step: netns-container
+            expect: none
+            first: "20000"
     steps:
       - name: Runner facts
         run: |
@@ -454,6 +182,38 @@ jobs:
         if: ${{ matrix.step == 'after' }}
         run: sudo sysctl -w net.ipv4.ip_local_port_range="40000 60999"
 
+      # Rootless Docker keeps its bridge and its published ports in a network
+      # namespace of its own. The two files are RootlessKit's, next to the socket.
+      - name: Range inside Docker's network namespace
+        run: |
+          set +e
+          state="$(dirname "${DOCKER_HOST#unix://}")/dockerd-rootless"
+          ls -la "${state}"
+          child="$(cat "${state}/child_pid")"
+          echo "RootlessKit child: ${child}"
+          echo "range inside Docker's network namespace: $(nsenter -U --preserve-credentials -m -t "${child}" nsenter --net="${state}/netns" cat /proc/sys/net/ipv4/ip_local_port_range | tr '\t' ' ')"
+          exit 0
+
+      - name: Move Docker's range with nsenter
+        if: ${{ matrix.step == 'netns-nsenter' }}
+        run: |
+          state="$(dirname "${DOCKER_HOST#unix://}")/dockerd-rootless"
+          nsenter -U --preserve-credentials -m -t "$(cat "${state}/child_pid")" \
+            nsenter --net="${state}/netns" sysctl -w net.ipv4.ip_local_port_range="20000 29999"
+
+      - name: Move Docker's range with a container
+        if: ${{ matrix.step == 'netns-container' }}
+        run: docker run --rm --network host --privileged alpine:3 sysctl -w net.ipv4.ip_local_port_range="20000 29999"
+
+      - name: Range inside Docker's network namespace, after
+        if: ${{ startsWith(matrix.step, 'netns') }}
+        run: |
+          set +e
+          state="$(dirname "${DOCKER_HOST#unix://}")/dockerd-rootless"
+          echo "range inside Docker's network namespace now: $(nsenter -U --preserve-credentials -m -t "$(cat "${state}/child_pid")" nsenter --net="${state}/netns" cat /proc/sys/net/ipv4/ip_local_port_range | tr '\t' ' ')"
+          echo "host ip_local_port_range: $(tr '\t' ' ' < /proc/sys/net/ipv4/ip_local_port_range)"
+          exit 0
+
       # What the step cannot move: connections that were open, or closed less
       # than a minute ago, when it ran.
       - name: What the host still holds below 40000
@@ -472,7 +232,8 @@ jobs:
           set +e
           docker info --format 'daemon: version={{.ServerVersion}} cgroup-driver={{.CgroupDriver}} security={{.SecurityOptions}}'
           docker run -d --name tc-first -p 80 alpine:3 sleep 900
-          echo "first published port: $(docker port tc-first 80/tcp | head -n 1 | sed 's/.*://')"
+          docker port tc-first 80/tcp | head -n 1 | sed 's/.*://' > "${RUNNER_TEMP}/first-port.txt"
+          echo "first published port: $(cat "${RUNNER_TEMP}/first-port.txt")"
           echo "host ip_local_port_range: $(tr '\t' ' ' < /proc/sys/net/ipv4/ip_local_port_range)"
           rm -f "${RUNNER_TEMP}/ready"
           nohup python3 "${RUNNER_TEMP}/holdmany.py" 12000 "${RUNNER_TEMP}/held.txt" "${RUNNER_TEMP}/ready" > "${RUNNER_TEMP}/holdmany.log" 2>&1 &
@@ -511,11 +272,16 @@ jobs:
       - name: Compare with what was expected
         env:
           EXPECT: ${{ matrix.expect }}
+          FIRST: ${{ matrix.first }}
         run: |
-          python3 - "${EXPECT}" "${RUNNER_TEMP}/result.tsv" "${RUNNER_TEMP}/held.txt" <<'EOF'
+          python3 - "${EXPECT}" "${RUNNER_TEMP}/result.tsv" "${RUNNER_TEMP}/held.txt" "${FIRST}" "${RUNNER_TEMP}/first-port.txt" <<'EOF'
           import sys
 
-          expect, result_file, held_file = sys.argv[1:4]
+          expect, result_file, held_file, first_expected, first_file = sys.argv[1:6]
+          try:
+              first_actual = open(first_file).read().strip()
+          except OSError:
+              first_actual = ""
           rows = [line.rstrip("\n").split("\t") for line in open(result_file)]
           try:
               held = {int(x) for x in open(held_file).read().split()}
@@ -538,6 +304,86 @@ jobs:
               ok = len(refused) >= 1 and all_refused_held and no_started_held and not other and len(rows) == 30
           else:
               ok = len(refused) == 0 and len(started) == 30 and not other
-          print("RESULT as expected (%s): %s" % ("some refusals" if expect == "some" else "no refusal", "yes" if ok else "NO"))
+          print("RESULT first published port: expected %s, actual %s" % (first_expected, first_actual or "none"))
+          ok = ok and first_actual == first_expected
+          print("RESULT as expected (%s, first port %s): %s" % ("some refusals" if expect == "some" else "no refusal", first_expected, "yes" if ok else "NO"))
           sys.exit(0 if ok else 1)
           EOF
+
+  # The PR's five steps, then six minutes of watching: which connections that
+  # the host opened before the port step keep a local port below 40000, and
+  # for how long. Those are the ones the step cannot move.
+  residual:
+    name: "residual ${{ matrix.sample }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: Let rootless Docker reach the runner's systemd session
+        run: |
+          bus="/run/user/$(id -u)/bus"
+          if [ ! -S "${bus}" ]; then
+            echo "::error::No systemd user session for $(id -un): ${bus} is missing"
+            exit 1
+          fi
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=${bus}" >> "${GITHUB_ENV}"
+
+      - name: Setup rootless Docker
+        uses: docker/setup-docker-action@2bf61fb9464cc67f0cbdeabed6aa0380accd1c70 # v5.5.0
+        with:
+          rootless: true
+          set-host: true
+
+      - name: Stop rootful Docker
+        run: |
+          sudo systemctl stop docker.socket docker.service
+          sudo rm -f /var/run/docker.sock
+
+      - name: Verify the tests use rootless Docker
+        run: |
+          if [ -z "${DOCKER_HOST:-}" ]; then
+            echo "::error::DOCKER_HOST is not set: the tests would not run against rootless Docker"
+            exit 1
+          fi
+          if ! security_options="$(docker info --format '{{json .SecurityOptions}}')"; then
+            echo "::error::Cannot reach the Docker daemon at ${DOCKER_HOST}"
+            exit 1
+          fi
+          if [[ "${security_options}" != *name=rootless* ]]; then
+            echo "::error::The Docker daemon at ${DOCKER_HOST} is not running in rootless mode"
+            exit 1
+          fi
+          echo "Testcontainers will use rootless Docker at ${DOCKER_HOST}"
+
+      - name: Move the host's outgoing connections off the ports Docker publishes
+        run: sudo sysctl -w net.ipv4.ip_local_port_range="40000 60999"
+
+      - name: Watch what the host keeps below 40000
+        run: |
+          set +e
+          snap() {
+            sudo ss -Htanp 'sport >= :32768 and sport <= :39999' | awk '$1 != "LISTEN"' > "${RUNNER_TEMP}/low-$1.txt"
+            ports="$(awk '{p = $4; sub(/.*:/, "", p); print p}' "${RUNNER_TEMP}/low-$1.txt" | sort -n | paste -sd ',' -)"
+            echo "RESIDUAL t=$1 sockets_below_40000=$(wc -l < "${RUNNER_TEMP}/low-$1.txt") established=$(awk '$1 == "ESTAB"' "${RUNNER_TEMP}/low-$1.txt" | wc -l) in_32768_to_32867=$(awk '{p = $4; sub(/.*:/, "", p); if (p + 0 <= 32867) c++} END {print c + 0}' "${RUNNER_TEMP}/low-$1.txt") in_32768_to_32967=$(awk '{p = $4; sub(/.*:/, "", p); if (p + 0 <= 32967) c++} END {print c + 0}' "${RUNNER_TEMP}/low-$1.txt") ports=${ports:-none}"
+          }
+          echo "host ip_local_port_range: $(tr '\t' ' ' < /proc/sys/net/ipv4/ip_local_port_range)"
+          echo "established host connections with a local port in 32768-60999: $(sudo ss -Htan 'sport >= :32768 and sport <= :60999' | awk '$1 == "ESTAB"' | wc -l)"
+          SECONDS=0
+          snap 0
+          awk '{print "at t=0:", $1, $4, "->", $5, $6}' "${RUNNER_TEMP}/low-0.txt"
+          for t in 30 60 90 120 180 240 300 360; do
+            while [ "${SECONDS}" -lt "${t}" ]; do sleep 1; done
+            snap "${t}"
+          done
+          awk '{print "at t=360:", $1, $4, "->", $5, $6}' "${RUNNER_TEMP}/low-360.txt"
+          awk '{print $4, $5}' "${RUNNER_TEMP}/low-0.txt" | sort > "${RUNNER_TEMP}/a.txt"
+          awk '{print $4, $5}' "${RUNNER_TEMP}/low-360.txt" | sort > "${RUNNER_TEMP}/b.txt"
+          echo "RESIDUAL there the whole six minutes: $(comm -12 "${RUNNER_TEMP}/a.txt" "${RUNNER_TEMP}/b.txt" | wc -l)"
+          comm -12 "${RUNNER_TEMP}/a.txt" "${RUNNER_TEMP}/b.txt" | awk '{print "persisted:", $1, "->", $2}'
+          echo "RESIDUAL new below 40000 since the step: $(comm -13 "${RUNNER_TEMP}/a.txt" "${RUNNER_TEMP}/b.txt" | wc -l)"
+          comm -13 "${RUNNER_TEMP}/a.txt" "${RUNNER_TEMP}/b.txt" | awk '{print "new:", $1, "->", $2}'
+          echo "established host connections with a local port in 32768-60999: $(sudo ss -Htan 'sport >= :32768 and sport <= :60999' | awk '$1 == "ESTAB"' | wc -l)"
+          exit 0
